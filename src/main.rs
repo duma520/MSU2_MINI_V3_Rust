@@ -27,6 +27,16 @@ fn main() {
         config::PROGRAM_VERSION
     ));
 
+    // 开发辅助：`--portrait-gallery <目录>` 生成竖屏布局效果图后直接退出（不开窗口、不占串口）。
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(pos) = args.iter().position(|a| a == "--portrait-gallery") {
+            let dir = args.get(pos + 1).cloned().unwrap_or_else(|| "portrait_gallery".to_string());
+            let _ = pages::portrait_layout::write_gallery(std::path::Path::new(&dir));
+            return;
+        }
+    }
+
     if let Some(existing) = util::single_instance::acquire() {
         // 已有实例在跑：把它的主窗口拉到前台，然后自己退出。
         util::single_instance::notify_already_running(existing);

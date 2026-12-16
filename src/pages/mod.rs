@@ -17,6 +17,7 @@ pub mod device_pages;
 pub mod gauge_pages;
 pub mod graph_pages;
 pub mod net_pages;
+pub mod portrait_layout;
 pub mod portrait_pages;
 pub mod text_pages;
 
@@ -92,7 +93,9 @@ pub fn render_current(dev: &Arc<Device>) -> Result<(), String> {
             .config
             .lcd_change
             .rem_euclid(config::LCD_STATE_MESSAGE_CN.len() as i32);
-        if portrait_pages::is_portrait_page(rt.state_machine) {
+        // 竖屏开关打开时，会被重排成竖屏布局的画布页也按竖屏口归一方向码（0~3）。
+        let pl = rt.config.portrait_layout != 0 && portrait_layout::page_supported(rt.state_machine);
+        if portrait_pages::is_portrait_page(rt.state_machine) || pl {
             want.rem_euclid(4)
         } else {
             want
@@ -133,6 +136,16 @@ pub fn render_current(dev: &Arc<Device>) -> Result<(), String> {
     }
 
     // ⑤ 分派
+    // 竖屏开关打开时：网络流量 / 磁盘读写直接复用现成专用竖屏版（构图更合理）。
+    {
+        let pl = dev.rt().config.portrait_layout != 0;
+        if pl && page == config::NETSPEED_PAGE_ID {
+            return portrait_pages::show_netspeed_portrait(dev);
+        }
+        if pl && page == config::DISKIO_PAGE_ID {
+            return portrait_pages::show_diskio_portrait(dev);
+        }
+    }
     match page {
         config::PCTIME_PAGE_ID => device_pages::show_pc_time(dev),
         config::PHOTO_PAGE_ID => static_loop(dev, "photo", device_pages::show_photo),
@@ -198,6 +211,17 @@ pub fn first_frame(dev: &Arc<Device>, w: u32, h: u32) -> bool {
 
 /// 把画布发到屏幕（自动加窗口命令，一次写出）。
 pub fn send_canvas(dev: &Arc<Device>, canvas: &crate::render::Canvas) -> Result<(), String> {
+    // 竖屏开关打开且当前页属于可重排画布页：横屏画布 → 竖屏重排 → 预旋转发送。
+    {
+        let page = dev.rt().state_machine;
+        if portrait_layout::active_for(dev, page)
+            && canvas.width == config::SHOW_WIDTH
+            && canvas.height == config::SHOW_HEIGHT
+        {
+            let logical = portrait_layout::reflow(canvas);
+            return portrait_layout::send_portrait(dev, &logical);
+        }
+    }
     let ok = crate::device::frame::send_canvas(dev, canvas);
     if ok {
         Ok(())
@@ -229,6 +253,13 @@ pub fn simple_text(
     front: config::color::Rgb,
     back: config::color::Rgb,
 ) -> Result<(), String> {
+    {
+        let page = dev.rt().state_machine;
+        if portrait_layout::active_for(dev, page) {
+            let logical = portrait_layout::simple_text_canvas(text, px, front, back);
+            return portrait_layout::send_portrait(dev, &logical);
+        }
+    }
     let mut canvas = crate::render::Canvas::filled(config::SHOW_WIDTH, config::SHOW_HEIGHT, back);
     crate::render::pages_render::draw_centered(&mut canvas, text, px, front, back);
     send_canvas(dev, &canvas)
@@ -246,6 +277,13 @@ pub fn lines_text(
     line_h: i32,
     x: i32,
 ) -> Result<(), String> {
+    {
+        let page = dev.rt().state_machine;
+        if portrait_layout::active_for(dev, page) {
+            let logical = portrait_layout::lines_canvas(lines, px, front, back);
+            return portrait_layout::send_portrait(dev, &logical);
+        }
+    }
     let mut canvas = crate::render::Canvas::filled(config::SHOW_WIDTH, config::SHOW_HEIGHT, back);
     if let Some(f) = crate::render::pages_render::font(px) {
         for (i, line) in lines.iter().enumerate() {

@@ -47,6 +47,9 @@ pub struct Config {
     /// 竖屏专页朝向翻转：0 = 默认假定物理安装为顺时针余量；1 = 反过来。
     /// 只在方向码 0~3 时影响竖屏专页的预旋转；真机画面上下颠倒/左右反了时取反即可。
     pub portrait_flip: i32,
+    /// 竖屏页面布局：0 = 横屏版（Python 兼容默认）；1 = 画布类页面统一改用 80×160 竖屏版布局。
+    /// 开启后方向码 0~3 按竖屏口归一（和竖屏专页同一套物理安装假定），网络/磁盘页复用现成竖屏版。
+    pub portrait_layout: i32,
 
     // ---------- 动图 ----------
     pub photo_interval_var: f64,
@@ -260,6 +263,7 @@ impl Default for Config {
             state_machine: SCREEN_PAGE_ID,
             lcd_change: 0,
             portrait_flip: 0,
+            portrait_layout: 0,
             photo_interval_var: 0.1,
             second_times: 0,
             camera_var: String::new(),
@@ -509,6 +513,9 @@ impl Config {
         }
         if self.portrait_flip != 0 {
             self.portrait_flip = 1;
+        }
+        if self.portrait_layout != 0 {
+            self.portrait_layout = 1;
         }
         if self.api_port <= 0 || self.api_port > 65535 {
             self.api_port = 8632;

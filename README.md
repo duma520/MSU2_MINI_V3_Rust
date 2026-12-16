@@ -51,7 +51,7 @@
 
 ### 1.3 和 Python 版的关系
 
-| | Python 版 v5.40.0 | Rust 版 v3.6.0 |
+| | Python 版 v5.40.0 | Rust 版 v3.7.0 |
 |---|---|---|
 | 源码 | 单文件 17608 行 | 81 个模块，26,065 行，最大单文件 900 行（`app/ui.rs`），全部 ≤1000 行 |
 | 界面 | PySide6 | eframe/egui 0.29 |
@@ -85,7 +85,7 @@
 ### 2.2 第一次启动，按这五步
 
 1. **插屏幕**。插上后打开「设备管理器 → 端口(COM 和 LPT)」，确认多出一个 `COMx`（比如 `COM3`）。看不到说明驱动没装，去屏幕厂商页面装 CH34x/CH343 驱动。
-2. **双击 `MSU2_MINI_V3_Rust.exe`**。会出现一个窗口，标题是「USB副屏工具 v3.6.0」。
+2. **双击 `MSU2_MINI_V3_Rust.exe`**。会出现一个窗口，标题是「USB副屏工具 v3.7.0」。
 3. **看顶部三个标签**：中控 / 电视墙 / 关于。默认在中控。
 4. **看左侧设备列表**。如果显示「屏幕1 ●」（绿点），说明已经连上了。如果显示「○」（灰点），等 10~15 秒，程序每 15 秒扫一次串口。
 5. **点「主控」标签里的页面下拉框**，随便选一个（比如「时间」）。屏幕上应该立刻出现画面。
@@ -230,6 +230,7 @@
 | 能效等级 | 0~5 | 0 | 每帧实际等待 = `基准等待 × 能效系数`，系数 0→1.0、1→4.0、2→3.0、3→2.0、4→1.5、5→1.2 | 笔记本用 2~3 |
 | 防烧屏 | 开关 | 开 | 每帧画面随机偏移 1~2 像素，防止长期显示同一内容留下残影 | 常开 |
 | 实时预览 | 开关 | 开 | 是否在界面里显示屏幕画面 | 想省 CPU 可关 |
+| 竖屏页面布局 | 开关（`portrait_layout`） | 关（0） | 开启后，所有画布类显示页（关于、跑马灯、ping、进程、计时器、备忘、待办、世界时钟、农历、仪表盘、硬件详情、天气、行情、热搜、电池、DeepSeek、音乐、API、自定义页面）统一改用 **80×160 竖屏版布局**：短文字自动选字号居中/折行，多行列表按屏宽重排，横向进度条与柱图按比例压到竖屏中部堆叠；「网络流量」「磁盘读写」自动复用专用竖屏版；时间/系统状态/动图/相册/屏幕镜像/相机等设备端页面保持原样。方向码 0~3 在竖屏布局下按竖屏口归一（预旋转后发 160×80 帧）。实时生效并自动保存 | 屏幕竖着挂、想让 30 页内容都按竖向排版时开启；关闭则保持与 Python 原版逐像素一致的横屏布局 |
 | LCD 分辨率 | 六选一 | 自动检测 | 「自动检测」按握手上报的值；选了具体型号就不再检测 | 画面错位时先改回自动检测 |
 | 竖屏页面朝向（兜底） | 分组：一个全局开关「竖屏页面整体翻转 180°（对所有屏幕生效）」 | 关 | 厂家焊接方向相反时勾选：实物画面转正，与程序里的正立预览一致。只影响第 28/29 两个竖屏专页；实时生效并保存。勾选/取消会把**所有已连接屏幕**的 `portrait_flip` 写成同一值并逐屏落盘，新接入屏幕沿用全局默认值；各屏显示为全部已翻转时才呈勾选态。单屏微调用主控页右栏「竖屏整体翻转 180°」复选框，或在竖屏页按「切换方向」键 | 实物画面与程序预览上下颠倒或左右镜像时切换；多屏或不同批次焊接方向不一致时逐屏用单屏入口微调 |
 | 页面轮播 | 开关 + 间隔秒 | 关 / 10 秒 | 到点自动翻到下一页 | 想当电子相框/展示牌时开 |
@@ -258,11 +259,14 @@
 
 ### 5.5 配色方案
 
-- 全局文字色（R/G/B 三个通道，或用取色器）
-- 每个页面独立的背景色与文字色（天气、行情、热搜、时间、番茄钟、时钟、备忘、待办、进程、硬件详情、仪表盘、DeepSeek）
-- 网速页：经典模式用内置两色，自定义模式可分别配「上传/下载/柱1/柱2/背景」
-- 磁盘页：标题/读/写/标签/值/柱1/柱2/值读/值写/背景共 10 个颜色
-- 速度单位变色：开启后可按 KB/MB/GB/TB/PB 五个单位分别配柱1、柱2 颜色
+配色系统已按 Python 原版完整移植到 Rust 版，设置 →「配色方案」标签页里提供：
+
+- **内置配色方案库**：与 Python 版 `BUILTIN_COLOR_SCHEMES` 逐项一致，共 **261 个色系 / 2057 个颜色**（经典、马卡龙、莫兰迪、赛博朋克、侘寂、大地色系、奶油色系……）；点任意色块即可把该颜色填到对应页面的配色项上。
+- **方案管理**：可搜索方案名；可新建/保存自定义方案（名为方案名、值为若干 `#rrggbb` 色值）；可重命名、删除自定义方案。自定义方案存在主配置 `custom_color_schemes` 里，保存立即落盘、实时生效。
+- **取色器与 RGB 通道**：所有颜色项都带色块按钮 + 十六进制输入框；主界面颜色面板支持 RGB 三通道分别拖动、48 个常用预设色（`COLOR_PRESETS`：纯白到霓虹紫等），并提供「保存当前文字色为新方案」弹窗。
+- **逐页配色**：全局文字色/背景色；每个页面独立的背景色与文字色（天气、行情、热搜、时间、番茄钟、时钟、备忘、待办、进程、硬件详情、仪表盘、DeepSeek 等）；网速页自定义模式的上传/下载/柱1/柱2/背景；磁盘页标题/读/写/标签/值/柱1/柱2/值读/值写/背景共 10 个颜色。
+- **速度单位变色**：开启后按 KB/MB/GB/TB/PB 五个单位分别配置柱1、柱2 颜色，也可一键套用某个方案的两组颜色。
+- 所有改动在设置页即时生效并自动保存（防抖落盘），重启自动恢复。
 
 ### 5.6 监控显示
 
@@ -402,7 +406,7 @@ curl -X POST http://127.0.0.1:8632/api/key -d "{\"action\":\"下翻页\"}"
 
 两个文件，都在 `config\` 下，都是 UTF-8 JSON。
 
-### 7.1 `MSU2_MINI.json` —— 主配置（161 个键）
+### 7.1 `MSU2_MINI.json` —— 主配置（162 个键）
 
 程序启动时读它，任何设置在界面上改动都会**立刻**写回（有 0.2 秒防抖，避免拖滑块时狂写磁盘）。
 
@@ -419,6 +423,7 @@ curl -X POST http://127.0.0.1:8632/api/key -d "{\"action\":\"下翻页\"}"
 | `lcd_size` | 字符串 | `""` | 空=自动检测；否则填 `"160x80 (默认)"` 这样的完整选项 | **填错会导致画面错位**，改回空串即可 |
 | `lcd_change` | 整数 | 0 | 显示方向 0~7（0 正向 / 1 反向180° / 2 水平镜像 / 3 垂直镜像 / 4 顺时针90° / 5 逆时针90° / 6 水平镜像+90° / 7 垂直镜像+90°） | 越界会被取模归回 0~7 |
 | `portrait_flip` | 整数 | 0 | 竖屏专页朝向翻转：0=默认旋向，1=取反（只改发给设备的帧，界面与 API 预览恒为正立 80×160） | 实物画面与预览上下颠倒/左右镜像时取反；对第 28/29 页生效，与 `lcd_change` 取值无关。该键按屏保存在设备配置文件里；主配置里的值作为新接入屏幕的默认（设置→通用 的全局开关会同时改写所有屏幕与该默认值） |
+| `portrait_layout` | 整数 | 0 | 0=关闭（保持 Python 原版横屏布局）；1=开启画布类页面的 80×160 竖屏版布局（仅对画布重排页与第 28/29 专页生效；设备端字库/图库页不受影响） | 屏幕竖挂时设 1；自动规范化只取 0/1 |
 | `page_cycle_enable` | 整数 | 0 | 1=开轮播 | |
 | `page_cycle_interval` | 整数 | 10 | 轮播间隔秒 | |
 | `text_color_r/g/b` | 整数 | 0/0/0 | 全局文字色，夹 0~255 | |
@@ -496,12 +501,12 @@ MQTT_PASSWORD=xxxxxxxx
 |---|---|
 | `/`、`/api`、`/docs` | 内置控制台网页（HTML） |
 | `/api/health` | `{"ok":true,"time":1797271796.99}` |
-| `/api/version` | `{"ok":true,"name":"USB副屏工具","version":"3.6.0","build_date":"2026-12-16","author":"杜玛","license":"MIT","github":"..."}` |
+| `/api/version` | `{"ok":true,"name":"USB副屏工具","version":"3.7.0","build_date":"2026-12-16","author":"杜玛","license":"MIT","github":"..."}` |
 | `/api/info` | 接口清单 |
 | `/api/pages` | `{"ok":true,"pages":[{"id":0,"name":"动图"},...30 项]}` |
 | `/api/devices` | `{"ok":true,"count":1,"devices":[{"name":"屏幕1","index":0,"port":"","connected":false,"firmware":0,"serial":"","page":"时间","current":1}]}` |
 | `/api/status` | 运行状态（设备、页面、方向、投屏会话、幻灯片会话）。顶层与 `devices[]` 每项除 `page`、`direction` 外还带 `portrait`（当前页是否竖屏专页 28/29）与 `portrait_flip`（该屏竖屏朝向翻转 0/1） |
-| `/api/config` | 完整配置（161 键） |
+| `/api/config` | 完整配置（162 键） |
 | `/api/screenshot` | 当前画面 PNG（`{"ok":true,"device":"屏幕1","width":80,"height":160,"portrait":true,"png":"…","rgb888":"…"}`）。竖屏专页且没有外部投屏帧覆盖时返回人眼正立的 **80×160** 画面并 `portrait:true`；普通页面或正在被投屏帧覆盖时返回 160×80 并 `portrait:false` |
 | `/api/windows` | 可镜像的窗口列表 |
 | `/api/protocols` | 当前启用/可用的接入协议地址清单 |
@@ -792,6 +797,7 @@ curl http://127.0.0.1:8632/api/config
 
 | 版本 | 日期 | 一句话变更 |
 |---|---|---|
+| 3.7.0 | 2026-12-16 | ① 配色方案系统完整移植：内置 261 个色系 / 2057 色、方案搜索/新建/重命名/删除、自定义方案落盘、取色器 + RGB 三通道 + 48 个常用预设色、速度单位变色一键套方案；② 新增「竖屏页面布局」开关（`portrait_layout`，默认关）：画布类页面自动重排为 80×160 竖屏版（文字重选字号折行、词级不拆、图表横条等比压缩堆叠、超长自动缩放；网速/磁盘页复用专用竖屏版），并提供 `--portrait-gallery` 离屏生成竖屏效果图 |
 | 3.6.0 | 2026-12-16 | 屏幕镜像补 `PrintWindow` 优先（失败三次后回落 BitBlt 区域）；接入协议补 Unix Domain Socket（AF_UNIX JSON 行）与纯标准库 MQTT 3.1.1 客户端（命令/响应/投屏帧），另补 stdin 管道；`/api/protocols` 增至 10 项；ZeroMQ/gRPC 明确未移植 |
 | 3.5.0 | 2026-12-16 | 补齐 Python 版 GUI 三项缺口：①「自定义显示内容」编辑窗口（多项数值/两项图表/图形化 MiniMark 模板，实时预览，改动即存）②电视墙「显示墙设置」（行列/快速布局/控件或画布渲染/实时内容开关，独立 `MSU2_MINI_wall.json` 原子写盘）③设备信息「刷新」+ SFR 变量表（TLV 描述表解析、后台读取、进度条与连接时间变化自动重读）；新增闪存烧录模块与主控页「烧写区」（固件 .bin / 背景图 / 相册图 / 动图 GIF，擦除→逐页写入→余页 0xFF，烧录期间暂停渲染、进度条与日志） |
 | 3.4.1 | 2026-12-16 | 修复电视墙预览不刷新：切到「电视墙」后各格按各自帧号实时更新缩略图（不再停在旧帧或「无预览」），帧号不变不重传纹理；点格子同步主控选中；独立预览窗同样刷新 |
@@ -856,12 +862,12 @@ MSU2_MINI_V3_Rust/（GitHub 仓库内容）
 ```
 src/
 ├── main.rs        入口：单实例 → 日志 → 命令行 → app::run
-├── app/           界面（mod、ui、preview、settings、widgets、fonts、icon、tray、ui_state、custom_dialog、wall_settings、wall_view、info_view、burn_panel）
+├── app/           界面（mod、ui、preview、settings、scheme_ui、widgets、fonts、icon、tray、ui_state、custom_dialog、wall_settings、wall_view、info_view、burn_panel）
 ├── api/           接入（http、ws、tcp、udp、unix、mqtt、stdin、pipe、webhook、cmd、config_cmd、frames、notify、util）
-├── config/        配置（mod 常量与页面表、settings、store、color、colors）
+├── config/        配置（mod 常量与页面表、settings、store、color、colors、color_schemes、color_schemes_data）
 ├── device/        设备（discovery、runtime、daemon、lcd、frame、keypoll、screenshot、camera、flash、flash_burn、sfr_desc）
 ├── hwmon/         监控（mod 三源调度、system、libre、aida64、sys_refresh）
-├── pages/         30 页（mod、device_pages、graph_pages、gauge_pages、net_pages、text_pages、cache、portrait_pages）
+├── pages/         30 页（mod、device_pages、graph_pages、gauge_pages、net_pages、text_pages、cache、portrait_pages、portrait_layout）
 ├── protocol/      协议（commands、transport）
 ├── render/        渲染（canvas、font、gb2312、image_load、minimark、pages_render、portrait）
 └── util/          工具（env、log、paths、proc、lunar、time_fmt、single_instance、autostart、lockwatch）
@@ -875,7 +881,7 @@ src/
 # 类型检查（快）
 cargo check --bins
 
-# 全部单元测试（当前 309 项）
+# 全部单元测试（当前 316 项）
 cargo test --bins
 
 # 发布构建

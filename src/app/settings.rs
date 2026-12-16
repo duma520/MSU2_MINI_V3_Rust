@@ -183,6 +183,12 @@ fn general(ui: &mut Ui, cfg: &mut Config) -> bool {
     ch |= bool_row(ui, "开机自启", &mut cfg.auto_start, "写入 HKCU 的 Run 项，登录后自动运行");
     ch |= int_row(ui, "息屏超时 (秒)", &mut cfg.screen_off_timeout, 0, 86400, "0 表示永不息屏");
     ch |= bool_row(ui, "画面预览", &mut cfg.preview_enabled, "在电脑上显示屏幕当前内容（多占一点内存）");
+    ch |= bool_row(
+        ui,
+        "竖屏页面布局",
+        &mut cfg.portrait_layout,
+        "开启后画布类页面改用 80×160 竖屏版布局（文字/列表重新折行、图表自动重排，网络流量/磁盘读写复用专用竖屏版）；时间/系统状态/动图/相册/镜像页保持固件旋转",
+    );
     ui.horizontal(|ui| {
         ui.label("能效等级");
         let mut lv = cfg.power_mode;

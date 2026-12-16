@@ -8,6 +8,7 @@
 /version/
 /scaffold/
 /examples/
+/dist/
 
 # 运行期数据与凭据（绝不入库）
 /config/
