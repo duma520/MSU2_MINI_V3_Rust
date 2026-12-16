@@ -1,0 +1,71 @@
+[package]
+name = "msu2_mini_v3_rust"
+version = "3.6.0"
+edition = "2021"
+rust-version = "1.75"
+description = "MSU2_MINI_V3_Rust：USB 副屏工具 Rust 完整重写版（串口 160x80 LCD 副屏 + 26 个显示页面 + HTTP/API 投屏）"
+license = "MIT"
+authors = ["杜玛"]
+
+[[bin]]
+name = "MSU2_MINI_V3_Rust"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+serialport = "4"
+sysinfo = { version = "0.32", default-features = false, features = ["system", "disk", "network"] }
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "bmp",
+    "gif",
+    "webp",
+    "ico",
+] }
+base64 = "0.22"
+sha1 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+rfd = { version = "0.15", default-features = false }
+encoding_rs = "0.8"
+
+# 摄像头采集（「相机视频」页）。只启用 Windows 的 Media Foundation 后端，
+# 不启用 opencv / wgpu / gstreamer，避免拖进一堆用不到的本地依赖。
+# decoding 打开 MJPEG 解码（相机默认输出 MJPEG，不开这个就拿不到 RGB）。
+nokhwa = { version = "0.10", features = ["input-msmf", "decoding"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.19"
+# Unix Domain Socket：把 WinSock 的 AF_UNIX 包成 std 风格接口（仅 Windows 目标生效）
+uds_windows = "1.2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Pipes",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Com",
+] }
+
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 16
+panic = "abort"
+strip = false
+
+[profile.dev]
+opt-level = 1

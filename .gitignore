@@ -1,0 +1,31 @@
+# 构建产物
+/target/
+
+# 部署目录（exe、用户配置、日志）
+/MSU2_MINI_V3_Rust/
+
+# 本地版本备份、开发脚手架与调试探针（可能含截图/相机照片/取证日志）
+/version/
+/scaffold/
+/examples/
+
+# 运行期数据与凭据（绝不入库）
+/config/
+/.env
+.env.*
+*.log
+*.log.*
+*.prev
+*.exe
+*.pdb
+
+# 字体授权：simhei.ttf 是 Windows 自带授权字体，不随仓库分发
+/assets/simhei.ttf
+/simhei.ttf
+
+# 编辑器 / 系统杂项
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
