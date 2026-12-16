@@ -20,6 +20,7 @@ pub mod unix;
 pub mod util;
 pub mod webhook;
 pub mod ws;
+pub mod zmq;
 
 use std::sync::{Mutex, OnceLock};
 
@@ -32,6 +33,7 @@ struct Running {
     udp: Option<udp::Listener>,
     unix: Option<unix::Listener>,
     mqtt: Option<mqtt::Client>,
+    zmq: Option<zmq::Listener>,
     webhook: Option<webhook::Receiver>,
     /// 记录上次启动时的配置指纹，配置变了要重启。
     fingerprint: String,
@@ -46,6 +48,7 @@ fn running() -> &'static Mutex<Running> {
             udp: None,
             unix: None,
             mqtt: None,
+            zmq: None,
             webhook: None,
             fingerprint: String::new(),
         })
@@ -96,6 +99,7 @@ pub fn start() -> bool {
             || g.udp.is_some()
             || g.unix.is_some()
             || g.mqtt.is_some()
+            || g.zmq.is_some()
             || g.webhook.is_some())
     {
         return true;
@@ -140,6 +144,10 @@ pub fn start() -> bool {
                 frame_topic: cfg.mqtt_frame_topic.clone(),
             });
             any |= g.mqtt.is_some();
+        }
+        if protocol_enabled("zmq") {
+            g.zmq = zmq::start(port.saturating_add(3));
+            any |= g.zmq.is_some();
         }
         // 命名管道与热文件夹不占端口，只要开了就尽力启动。
         if protocol_enabled("pipe") {
@@ -189,6 +197,9 @@ fn stop_locked(g: &mut Running) {
     }
     if let Some(mut c) = g.mqtt.take() {
         c.stop();
+    }
+    if let Some(mut z) = g.zmq.take() {
+        z.stop();
     }
     pipe::stop();
     g.fingerprint.clear();
@@ -246,6 +257,7 @@ pub fn is_running() -> bool {
         || g.udp.is_some()
         || g.unix.is_some()
         || g.mqtt.is_some()
+        || g.zmq.is_some()
         || g.webhook.is_some()
 }
 
@@ -271,6 +283,9 @@ pub fn status_line() -> String {
     }
     if let Some(m) = g.mqtt.as_ref() {
         parts.push(format!("MQTT:{}", m.address()));
+    }
+    if let Some(z) = g.zmq.as_ref() {
+        parts.push(format!("ZeroMQ:{}", z.port()));
     }
     if let Some(w) = g.webhook.as_ref() {
         parts.push(format!("Webhook:{}", w.port()));

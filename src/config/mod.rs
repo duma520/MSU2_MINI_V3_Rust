@@ -14,11 +14,11 @@ pub mod store;
 pub use settings::Config;
 
 pub const PROGRAM_TITLE: &str = "USB副屏工具";
-pub const PROGRAM_VERSION: &str = "3.7.0";
+pub const PROGRAM_VERSION: &str = "3.8.0";
 pub const PROGRAM_AUTHOR: &str = "杜玛";
 pub const PROGRAM_GITHUB: &str = "https://github.com/duma520/MSU2_MINI_V3_Rust";
 pub const PROGRAM_LICENSE: &str = "MIT";
-pub const PROGRAM_BUILD_DATE: &str = "2026-12-16";
+pub const PROGRAM_BUILD_DATE: &str = "2026-12-17";
 
 /// 真正画出来的像素尺寸（设备端 160x80）。
 pub const SHOW_WIDTH: u32 = 160;

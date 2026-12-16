@@ -629,7 +629,7 @@ fn api(ui: &mut Ui, cfg: &mut Config) -> bool {
     ch |= int_row(ui, "端口", &mut cfg.api_port, 1, 65535, "");
     ch |= text_row(ui, "Token", &mut cfg.api_token, "留空表示不校验（仅限内网使用）");
     ch |= bool_row(ui, "允许叠加文字", &mut cfg.api_overlay, "");
-    ch |= text_row(ui, "协议", &mut cfg.api_protocols, "逗号分隔：tcp,udp,hotfolder,pipe,unix,mqtt");
+    ch |= text_row(ui, "协议", &mut cfg.api_protocols, "逗号分隔：tcp,udp,hotfolder,pipe,unix,mqtt,zmq");
     ch |= int_row(ui, "投屏页超时 (秒)", &mut cfg.screen_id_timeout, 1, 86400, "API 指定的页面显示多久后自动恢复");
     ui.separator();
     ui.label(egui::RichText::new("MQTT").strong());

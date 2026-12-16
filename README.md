@@ -51,9 +51,9 @@
 
 ### 1.3 和 Python 版的关系
 
-| | Python 版 v5.40.0 | Rust 版 v3.7.0 |
+| | Python 版 v5.40.0 | Rust 版 v3.8.0 |
 |---|---|---|
-| 源码 | 单文件 17608 行 | 81 个模块，26,065 行，最大单文件 900 行（`app/ui.rs`），全部 ≤1000 行 |
+| 源码 | 单文件 17608 行 | 87 个模块，26,114 行，最大单文件 868 行（`app/settings.rs`），全部 ≤1000 行 |
 | 界面 | PySide6 | eframe/egui 0.29 |
 | 启动 | 需打包（Nuitka），冷启动数秒 | 单 exe 26.0 MB，双击即开 |
 | 内存 | 300MB+ 起步 | 210MB（含 GPU 上下文） |
@@ -85,7 +85,7 @@
 ### 2.2 第一次启动，按这五步
 
 1. **插屏幕**。插上后打开「设备管理器 → 端口(COM 和 LPT)」，确认多出一个 `COMx`（比如 `COM3`）。看不到说明驱动没装，去屏幕厂商页面装 CH34x/CH343 驱动。
-2. **双击 `MSU2_MINI_V3_Rust.exe`**。会出现一个窗口，标题是「USB副屏工具 v3.7.0」。
+2. **双击 `MSU2_MINI_V3_Rust.exe`**。会出现一个窗口，标题是「USB副屏工具 v3.8.0」。
 3. **看顶部三个标签**：中控 / 电视墙 / 关于。默认在中控。
 4. **看左侧设备列表**。如果显示「屏幕1 ●」（绿点），说明已经连上了。如果显示「○」（灰点），等 10~15 秒，程序每 15 秒扫一次串口。
 5. **点「主控」标签里的页面下拉框**，随便选一个（比如「时间」）。屏幕上应该立刻出现画面。
@@ -302,7 +302,7 @@
 | 访问令牌 | 空（不校验） | 填了之后请求需带 `?token=xxx` 或 `X-Api-Token` 头 |
 | 叠加文字 | 空 | 在画面上叠加一行字（比如「会议室 A」） |
 | 屏幕 ID 显示 | 5 秒 | 触发 `/api/screen/id` 时，屏幕上显示「屏幕 N」的时长 |
-| 启用协议 | `tcp,hotfolder`（默认）。可选加入：`udp`、`pipe`（命名管道）、`unix`（Unix Domain Socket）、`mqtt`（连外部 Broker）、`stdin`（标准输入管道） | TCP=HTTP 端口+1、UDP=HTTP 端口+2；其余不占本地端口。`zmq`/`grpc` 尚未移植，填了不生效 |
+| 启用协议 | `tcp,hotfolder`（默认）。可选加入：`udp`、`pipe`（命名管道）、`unix`（Unix Domain Socket）、`mqtt`（连外部 Broker）、`stdin`（标准输入管道）、`zmq`（ZeroMQ REP） | TCP=HTTP 端口+1、UDP=HTTP 端口+2、ZeroMQ=HTTP 端口+3；其余不占 TCP 端口。`grpc` 尚未移植，填了不生效 |
 | MQTT | host/port/用户名/密码/命令主题/响应主题/画面主题 | 协议名单里加入 `mqtt` 才会连接 Broker；密码留空时读取 `.env` 的 `MQTT_PASSWORD`。纯标准库实现的 MQTT 3.1.1 最小客户端（QoS0 发布、命令主题 QoS1 订阅） |
 
 ### 5.9 Webhook
@@ -501,7 +501,7 @@ MQTT_PASSWORD=xxxxxxxx
 |---|---|
 | `/`、`/api`、`/docs` | 内置控制台网页（HTML） |
 | `/api/health` | `{"ok":true,"time":1797271796.99}` |
-| `/api/version` | `{"ok":true,"name":"USB副屏工具","version":"3.7.0","build_date":"2026-12-16","author":"杜玛","license":"MIT","github":"..."}` |
+| `/api/version` | `{"ok":true,"name":"USB副屏工具","version":"3.8.0","build_date":"2026-12-17","author":"杜玛","license":"MIT","github":"..."}` |
 | `/api/info` | 接口清单 |
 | `/api/pages` | `{"ok":true,"pages":[{"id":0,"name":"动图"},...30 项]}` |
 | `/api/devices` | `{"ok":true,"count":1,"devices":[{"name":"屏幕1","index":0,"port":"","connected":false,"firmware":0,"serial":"","page":"时间","current":1}]}` |
@@ -556,6 +556,7 @@ MQTT_PASSWORD=xxxxxxxx
 |---|---|---|
 | TCP | `127.0.0.1:8633` | 行分隔 JSON |
 | UDP | `127.0.0.1:8634` | 单个 JSON 报文 |
+| ZeroMQ (REP) | `tcp://127.0.0.1:8635`（HTTP 端口+3） | 单条 JSON 命令 → 单条 JSON 回包；REQ 客户端可用 pyzmq 等标准 ZeroMQ 库；协议名单含 `zmq` 才启动。内置 ZMTP 3.x NULL 机制最小实现（零外部依赖），只支持 REQ/REP 一问一答，不支持订阅/多帧业务/加密 |
 | Unix Domain Socket | `程序目录\api_unix.sock` | AF_UNIX，行分隔 JSON；协议名单含 `unix` 才启动（Windows 用 uds_windows） |
 | MQTT 3.1.1 | `mqtt://<mqtt_host>:<mqtt_port>` | 连外部 Broker；订阅命令主题、发响应主题、画面变化 ≥0.5s 推 RGB888 到画面主题；名单含 `mqtt` 才启动 |
 | stdin 管道 | 标准输入/输出 | 每行一条 JSON 命令，回一行 JSON；名单含 `stdin` 才启动 |
@@ -564,7 +565,7 @@ MQTT_PASSWORD=xxxxxxxx
 | WebSocket / SSE | 与 HTTP 同端口 `127.0.0.1:8632` | `/api/ws`、`/api/events` |
 | Webhook | `127.0.0.1:8633`（默认） | 接收外部推送，与 TCP 端口默认冲突 |
 
-全部本地监听地址均为回环地址。**与 Python 原版的差异（未移植）**：ZeroMQ、gRPC 两类接入在当前 Rust 版尚未实现（Python 依赖可选包 pyzmq/grpcio，默认不启用）。Unix socket 与 MQTT 需在「启用协议」名单中加入 `unix` / `mqtt` 才会启动；MQTT 为最小实现，不支持 TLS、遗嘱消息与持久会话，出站帧只推外部投屏帧（有变化且间隔 ≥0.5s），页面自身渲染帧不推送。
+全部本地监听地址均为回环地址。**与 Python 原版的差异（未移植）**：gRPC（含 Execute 与 WatchFrame 流）在当前 Rust 版尚未实现（Python 依赖可选包 grpcio，默认不启用）；ZeroMQ 已改为端口内实现（见上条）。Unix socket、MQTT 与 ZeroMQ 需在「启用协议」名单中加入 `unix` / `mqtt` / `zmq` 才会启动；MQTT 为最小实现，不支持 TLS、遗嘱消息与持久会话，出站帧只推外部投屏帧（有变化且间隔 ≥0.5s），页面自身渲染帧不推送。
 
 ---
 
@@ -797,6 +798,7 @@ curl http://127.0.0.1:8632/api/config
 
 | 版本 | 日期 | 一句话变更 |
 |---|---|---|
+| 3.8.0 | 2026-12-17 | 接入协议补 ZeroMQ REP（端口=HTTP+3，内置 ZMTP 3.x NULL 机制零依赖实现，REQ/REP 单条 JSON，pyzmq 27 实测互通）；`/api/protocols` 增至 11 项；新增 3 个单元测试 + 1 个 `#[ignore]` pyzmq 互操作测试 |
 | 3.7.0 | 2026-12-16 | ① 配色方案系统完整移植：内置 261 个色系 / 2057 色、方案搜索/新建/重命名/删除、自定义方案落盘、取色器 + RGB 三通道 + 48 个常用预设色、速度单位变色一键套方案；② 新增「竖屏页面布局」开关（`portrait_layout`，默认关）：画布类页面自动重排为 80×160 竖屏版（文字重选字号折行、词级不拆、图表横条等比压缩堆叠、超长自动缩放；网速/磁盘页复用专用竖屏版），并提供 `--portrait-gallery` 离屏生成竖屏效果图 |
 | 3.6.0 | 2026-12-16 | 屏幕镜像补 `PrintWindow` 优先（失败三次后回落 BitBlt 区域）；接入协议补 Unix Domain Socket（AF_UNIX JSON 行）与纯标准库 MQTT 3.1.1 客户端（命令/响应/投屏帧），另补 stdin 管道；`/api/protocols` 增至 10 项；ZeroMQ/gRPC 明确未移植 |
 | 3.5.0 | 2026-12-16 | 补齐 Python 版 GUI 三项缺口：①「自定义显示内容」编辑窗口（多项数值/两项图表/图形化 MiniMark 模板，实时预览，改动即存）②电视墙「显示墙设置」（行列/快速布局/控件或画布渲染/实时内容开关，独立 `MSU2_MINI_wall.json` 原子写盘）③设备信息「刷新」+ SFR 变量表（TLV 描述表解析、后台读取、进度条与连接时间变化自动重读）；新增闪存烧录模块与主控页「烧写区」（固件 .bin / 背景图 / 相册图 / 动图 GIF，擦除→逐页写入→余页 0xFF，烧录期间暂停渲染、进度条与日志） |
@@ -824,7 +826,7 @@ curl http://127.0.0.1:8632/api/config
 
 ### 13.2 安全说明
 
-- **只用回环地址**。HTTP、WebSocket、TCP、UDP、Webhook 全部绑 `127.0.0.1`；命名管道/热文件夹/Unix socket（`api_unix.sock`）/stdin 为本地进程间通道；MQTT 客户端只主动连配置里指定的外部 Broker；ZMQ/gRPC 仍未移植。
+- **只用回环地址**。HTTP、WebSocket、TCP、UDP、ZeroMQ、Webhook 全部绑 `127.0.0.1`；命名管道/热文件夹/Unix socket（`api_unix.sock`）/stdin 为本地进程间通道；MQTT 客户端只主动连配置里指定的外部 Broker；gRPC 仍未移植。
 - **凭据进 `.env`**。API Key、MQTT 密码不在 JSON 里，也不在仓库里。
 - **`/api/exec` 是最高权限入口**，能改配置、能退出。如果开了访问令牌，请设一个强口令。
 - **不接受外部文件路径执行**：热文件夹只读 `.json`，不会执行脚本。
@@ -863,7 +865,7 @@ MSU2_MINI_V3_Rust/（GitHub 仓库内容）
 src/
 ├── main.rs        入口：单实例 → 日志 → 命令行 → app::run
 ├── app/           界面（mod、ui、preview、settings、scheme_ui、widgets、fonts、icon、tray、ui_state、custom_dialog、wall_settings、wall_view、info_view、burn_panel）
-├── api/           接入（http、ws、tcp、udp、unix、mqtt、stdin、pipe、webhook、cmd、config_cmd、frames、notify、util）
+├── api/           接入（http、ws、tcp、udp、zmq、unix、mqtt、stdin、pipe、webhook、cmd、config_cmd、frames、notify、util）
 ├── config/        配置（mod 常量与页面表、settings、store、color、colors、color_schemes、color_schemes_data）
 ├── device/        设备（discovery、runtime、daemon、lcd、frame、keypoll、screenshot、camera、flash、flash_burn、sfr_desc）
 ├── hwmon/         监控（mod 三源调度、system、libre、aida64、sys_refresh）

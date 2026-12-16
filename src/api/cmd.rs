@@ -297,6 +297,8 @@ pub fn get_protocols() -> Resp {
                "enabled": on("tcp"), "note": "JSON 行协议"}),
         json!({"name": "UDP", "type": "udp", "address": format!("127.0.0.1:{}", port + 2),
                "enabled": on("udp"), "note": "JSON 数据报"}),
+        json!({"name": "ZeroMQ", "type": "zmq", "address": format!("tcp://127.0.0.1:{}", port.saturating_add(3)),
+               "enabled": on("zmq"), "note": "REP/REQ 单条 JSON（内置 ZMTP 3.x NULL 机制，无需 pyzmq；仅监听回环）"}),
         json!({"name": "Unix Domain Socket", "type": "unix",
                "address": crate::util::paths::base_dir().join("api_unix.sock").display().to_string(),
                "enabled": on("unix"), "note": "JSON 行协议（需系统支持 AF_UNIX：Windows 10 1803+ / Unix）"}),
