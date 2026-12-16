@@ -1,10 +1,10 @@
-MSU2_MINI_V3_Rust v3.7.0 — 安装与快速上手（三步）
+MSU2_MINI_V3_Rust v3.9.0 — 安装与快速上手（三步）
 ====================================================
 
 第 1 步：解压
-  把压缩包解压到任意可写目录（例如 D:\Tools\MSU2_MINI_V3_Rust-v3.7.0）。
+  把压缩包解压到任意可写目录（例如 D:\Tools\MSU2_MINI_V3_Rust-v3.9.0）。
   目录结构应为：
-    MSU2_MINI_V3_Rust-v3.7.0\
+    MSU2_MINI_V3_Rust-v3.9.0\
       MSU2_MINI_V3_Rust.exe     ← 主程序（无控制台窗口）
       assets\                   ← 字体目录（Orbitron 开源字体已自带）
       icon.ico
@@ -13,7 +13,7 @@ MSU2_MINI_V3_Rust v3.7.0 — 安装与快速上手（三步）
       避坑指南.md
       软件升级迭代记录.md
       LICENSE
-      preview\竖屏布局效果\     ← 竖屏布局离屏效果图（仅供参考）
+      preview\竖屏布局效果\     ← 竖屏布局离屏效果图（仅供参考，含真实页面 15 页总览与单页图）
 
 第 2 步：准备中文字体
   压缩包不附带 simhei.ttf（微软黑体为系统授权字体，不能随软件分发）。
@@ -22,7 +22,7 @@ MSU2_MINI_V3_Rust v3.7.0 — 安装与快速上手（三步）
   没有该字体时程序仍可运行（界面用内置字体），但 LCD 页面里的中文会显示空白。
 
 第 3 步：运行
-  双击 MSU2_MINI_V3_Rust.exe。窗口标题应显示「USB副屏工具 v3.7.0」。
+  双击 MSU2_MINI_V3_Rust.exe。窗口标题应显示「USB副屏工具 v3.9.0」。
   程序会自动扫描串口并连接已插入的 USB 副屏，左侧列出「屏幕1 / 屏幕2 …」。
   日志与配置写在 exe 同目录（MSU2_MINI_log.txt、config\），不会写到系统目录。
 
@@ -37,7 +37,10 @@ MSU2_MINI_V3_Rust v3.7.0 — 安装与快速上手（三步）
 4. 所有界面底部都有进度条/状态信息；耗时操作（扫描、烧写、读取 SFR）在后台线程执行。
 5. 命令行参数：--page <页面ID或名称>、--com <COM口>、--allow-multiple（允许多开）、
    --hide（启动后隐藏主窗口）；
-   离屏生成竖屏布局效果图：MSU2_MINI_V3_Rust.exe --portrait-gallery 输出目录
+   离屏生成竖屏布局效果图（演示样例）：MSU2_MINI_V3_Rust.exe --portrait-gallery 输出目录
+   真实页面竖屏效果图（内置假设备跑真实页面渲染，不联网、不占串口）：
+     MSU2_MINI_V3_Rust.exe --portrait-real-gallery 输出目录
+     加 --network 可额外尝试天气、行情、热搜、电池、DeepSeek、音乐、指令 7 个联网页
 
 常见问题
 --------

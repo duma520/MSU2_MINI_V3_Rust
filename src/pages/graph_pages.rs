@@ -440,6 +440,7 @@ pub fn show_custom_two_rows(dev: &Arc<Device>) -> Result<(), String> {
         crate::device::lcd::lcd_add(dev, 0, 0, config::SHOW_WIDTH, config::SHOW_HEIGHT);
     }
 
+    let portrait = super::portrait_layout::active_for(dev, config::CUSTOM1_PAGE_ID);
     let (names, displays) = {
         let rt = dev.rt();
         (rt.config.custom_selected_names.clone(), rt.config.custom_selected_displayname.clone())
@@ -471,42 +472,48 @@ pub fn show_custom_two_rows(dev: &Arc<Device>) -> Result<(), String> {
     }
 
     let plot = dev.rt().custom_plot.clone();
-    let bg = cfg_color(&dev.rt().config.netspeed_bg_color);
-
-    // 上限：max(0.001, 值*2, 历史最大)
-    let mut canvas = Canvas::filled(config::SHOW_WIDTH, config::SHOW_HEIGHT, bg);
-    if let Some(f) = pr::font(16) {
-        let fg = dev.rt().config.text_color();
-        let t1 = format!("{:<8} {}", pad8(&labels[0]), texts[0]);
-        let t2 = format!("{:<8} {}", pad8(&labels[1]), texts[1]);
-        font::draw_text(&mut canvas, &t1, 0, 0, Some(&f), fg, Anchor::LeftAscender);
-        font::draw_text(
-            &mut canvas,
-            &t2,
-            0,
-            (config::SHOW_HEIGHT / 2) as i32,
-            Some(&f),
-            fg,
-            Anchor::LeftAscender,
-        );
-
-        // 标签用 Orbitron（有就用，没有就退回黑体已画好的那份）
-        let _ = orbitron(16);
-    }
-
+    let cfg = dev.rt().config.clone();
+    let bg = cfg_color(&cfg.netspeed_bg_color);
     // 柱状图上限（对齐 Python：max(0.001, 值*2, 历史最大)）
     let max1 = values[0].abs().max(0.001) * 2.0;
     let max2 = values[1].abs().max(0.001) * 2.0;
-    let cfg = dev.rt().config.clone();
-    draw_one_bar_row(&mut canvas, &scaled(&plot.first.data, max1), config::SHOW_HEIGHT as i32 / 4 - 1, &|_, v: f64| resolve_bar_color(&cfg, "bar1", v));
-    draw_one_bar_row(
-        &mut canvas,
-        &scaled(&plot.second.data, max2),
-        config::SHOW_HEIGHT as i32 - config::SHOW_HEIGHT as i32 / 4 - 1,
-        &|_, v: f64| resolve_bar_color(&cfg, "bar2", v),
-    );
-
-    super::send_canvas(dev, &canvas)?;
+    if portrait {
+        // 竖屏专用排版：80×160 直接绘制（不经过横屏画布重排），上下各占 80px：
+        // 文本行（标签 + 数值，放得下同一行，否则分两行）+ 柱状图。
+        // 这样数值 "59.0%"、"3200.0 MHz" 不会被空列切块劈成两段。
+        let fg = cfg.text_color();
+        let mut p = Canvas::filled(80, 160, bg);
+        draw_portrait_two_rows(&mut p, &cfg, &labels, &texts, fg, &plot, [max1, max2]);
+        super::portrait_layout::send_portrait(dev, &p)?;
+    } else {
+        let mut canvas = Canvas::filled(config::SHOW_WIDTH, config::SHOW_HEIGHT, bg);
+        if let Some(f) = pr::font(16) {
+            let fg = cfg.text_color();
+            // 对齐 Python `"%-6s %-s"`（最小宽 6，不是 8，否则 160px 画布会多占 2 字宽把值尾截掉）。
+            let t1 = format!("{:<6} {}", pad6(&labels[0]), texts[0]);
+            let t2 = format!("{:<6} {}", pad6(&labels[1]), texts[1]);
+            font::draw_text(&mut canvas, &t1, 0, 0, Some(&f), fg, Anchor::LeftAscender);
+            font::draw_text(
+                &mut canvas,
+                &t2,
+                0,
+                (config::SHOW_HEIGHT / 2) as i32,
+                Some(&f),
+                fg,
+                Anchor::LeftAscender,
+            );
+            // 标签用 Orbitron（有就用，没有就退回黑体已画好的那份）
+            let _ = orbitron(16);
+        }
+        draw_one_bar_row(&mut canvas, &scaled(&plot.first.data, max1), config::SHOW_HEIGHT as i32 / 4 - 1, &|_, v: f64| resolve_bar_color(&cfg, "bar1", v));
+        draw_one_bar_row(
+            &mut canvas,
+            &scaled(&plot.second.data, max2),
+            config::SHOW_HEIGHT as i32 - config::SHOW_HEIGHT as i32 / 4 - 1,
+            &|_, v: f64| resolve_bar_color(&cfg, "bar2", v),
+        );
+        super::send_canvas(dev, &canvas)?;
+    }
     let w = dev.rt().wait_time;
     if w > 0.0 {
         dev.power_wait(w);
@@ -514,12 +521,74 @@ pub fn show_custom_two_rows(dev: &Arc<Device>) -> Result<(), String> {
     Ok(())
 }
 
-fn pad8(s: &str) -> String {
+/// 竖屏自定义两项图表：上下两块各 80px，文本在上、柱状图在下（宽度按 80px 居中，取最近样本）。
+fn draw_portrait_two_rows(
+    c: &mut Canvas,
+    cfg: &config::Config,
+    labels: &[String; 2],
+    texts: &[String; 2],
+    fg: crate::config::color::Rgb,
+    plot: &pr::PlotPair,
+    maxes: [f64; 2],
+) {
+    const W: i32 = 80;
+    const MAX_W: i32 = 74;
+    let fit = |text: &str, base: u32| -> Option<(crate::render::font::LoadedFont, u32)> {
+        for sz in [base, base.saturating_sub(2), 10] {
+            if let Some(f) = pr::font(sz) {
+                if f.measure(text) <= MAX_W {
+                    return Some((f, sz));
+                }
+            }
+        }
+        None
+    };
+    for row in 0..2usize {
+        let y0 = row as i32 * 80;
+        let label = labels[row].trim();
+        let value = texts[row].trim();
+        let combined = format!("{label} {value}");
+        if let Some(f) = pr::font(14) {
+            if f.measure(&combined) <= MAX_W {
+                font::draw_text(c, &combined, 3, y0 + 4, Some(&f), fg, Anchor::LeftAscender);
+            } else {
+                if let Some((fl, sz)) = fit(label, 14) {
+                    font::draw_text(c, label, 3, y0 + 2, Some(&fl), fg, Anchor::LeftAscender);
+                    let _ = sz;
+                }
+                if let Some((fv, _)) = fit(value, 14) {
+                    font::draw_text(c, value, 3, y0 + 18, Some(&fv), fg, Anchor::LeftAscender);
+                }
+            }
+        }
+        // 柱状图：基线 y0+78，最高 40px；取最近 n 个样本（n = 屏宽/BAR_WIDTH）。
+        let (data, key) = if row == 0 { (&plot.first.data, "bar1") } else { (&plot.second.data, "bar2") };
+        let maxv = maxes[row].max(0.001);
+        let bar_w = config::BAR_WIDTH as i32;
+        let n = (W / bar_w.max(1)).max(1) as usize;
+        let total = data.len();
+        let skip = total.saturating_sub(n);
+        let slice: Vec<f64> = data.iter().skip(skip).copied().collect();
+        let x0 = (W - slice.len() as i32 * bar_w).max(0) / 2;
+        let baseline = y0 + 78;
+        for (i, raw) in slice.iter().enumerate() {
+            let norm = (raw / maxv).clamp(0.0, 1.0);
+            let h = (norm * 40.0).round() as i32;
+            if h <= 0 {
+                continue;
+            }
+            let color = resolve_bar_color(cfg, key, norm);
+            c.fill_rect(x0 + i as i32 * bar_w, baseline - h, bar_w, h, color);
+        }
+    }
+}
+
+fn pad6(s: &str) -> String {
     let n = s.chars().count();
-    if n >= 8 {
+    if n >= 6 {
         s.to_string()
     } else {
-        format!("{}{}", s, " ".repeat(8 - n))
+        format!("{}{}", s, " ".repeat(6 - n))
     }
 }
 
@@ -655,8 +724,8 @@ mod tests {
     }
 
     #[test]
-    fn pad8_char_based() {
-        assert_eq!(pad8("北京").chars().count(), 8);
-        assert_eq!(pad8("1234567890"), "1234567890");
+    fn pad6_char_based() {
+        assert_eq!(pad6("北京").chars().count(), 6);
+        assert_eq!(pad6("1234567890"), "1234567890");
     }
 }

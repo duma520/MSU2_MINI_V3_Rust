@@ -282,13 +282,15 @@ fn draw_one_gauge(
 /// 硬件详情页：最多 5 行，每 4 秒翻页。
 pub fn show_hwdetail(dev: &Arc<Device>) -> Result<(), String> {
     super::first_frame(dev, config::SHOW_WIDTH, config::SHOW_HEIGHT);
+    let portrait = super::portrait_layout::active_for(dev, config::HWDETAIL_PAGE_ID);
     let cfg = dev.rt().config.clone();
     let m = hwmon::monitor();
     let snap = m.snapshot();
     if snap.sensors.is_empty() && !snap.last_error.is_empty() {
         let back = cfg_color(&cfg.hwdetail_bg_color);
-        let msg = if snap.last_error.chars().count() > 24 {
-            snap.last_error.chars().take(24).collect::<String>()
+        let limit = if portrait { 120 } else { 24 };
+        let msg = if snap.last_error.chars().count() > limit {
+            snap.last_error.chars().take(limit).collect::<String>()
         } else {
             snap.last_error.clone()
         };
@@ -308,7 +310,9 @@ pub fn show_hwdetail(dev: &Arc<Device>) -> Result<(), String> {
 
     let mut lines = Vec::new();
     for s in picks.iter().skip(start).take(PER_PAGE) {
-        // 名字取冒号后最后一段，截 12 字（对齐 Python `name.split(":")[-1][:12]`）
+        // 名字取冒号后最后一段；横屏截 12 字（对齐 Python `name.split(":")[-1][:12]`），
+        // 竖屏放宽到 32 字并交给 lines_canvas 折行，避免 "CPU Frequency" 被截成 "CPU Frequenc"。
+        let limit = if portrait { 32 } else { 12 };
         let short: String = s
             .name
             .rsplit(':')
@@ -316,7 +320,7 @@ pub fn show_hwdetail(dev: &Arc<Device>) -> Result<(), String> {
             .unwrap_or(&s.name)
             .trim()
             .chars()
-            .take(12)
+            .take(limit)
             .collect();
         lines.push(format!("{} {}", short, fmt_hwdetail(s.kind, s.value)));
     }
@@ -381,7 +385,9 @@ pub fn fmt_hwdetail(kind: SensorKind, value: Option<f64>) -> String {
         SensorKind::Voltage => format!("{v:.3}V"),
         SensorKind::Load | SensorKind::Control | SensorKind::Level => format!("{v:.0}%"),
         SensorKind::Power => format!("{v:.1}W"),
-        SensorKind::Clock => format!("{:.0}MHz", v / 1.0e6),
+        // hwmon 内部统一把 Clock/Frequency 归一化为 MHz（见 hwmon::format_lhm），
+        // 不能像 Python 那样再除以 1e6，否则 3200MHz 会变成 "0MHz"。
+        SensorKind::Clock | SensorKind::Frequency => format!("{v:.0}MHz"),
         _ => format!("{v:.2}"),
     }
 }
@@ -397,7 +403,8 @@ mod tests {
         assert_eq!(fmt_hwdetail(SensorKind::Voltage, Some(1.2345)), "1.234V");
         assert_eq!(fmt_hwdetail(SensorKind::Load, Some(77.7)), "78%");
         assert_eq!(fmt_hwdetail(SensorKind::Power, Some(12.34)), "12.3W");
-        assert_eq!(fmt_hwdetail(SensorKind::Clock, Some(3.6e9)), "3600MHz");
+        assert_eq!(fmt_hwdetail(SensorKind::Clock, Some(3600.0)), "3600MHz");
+        assert_eq!(fmt_hwdetail(SensorKind::Frequency, Some(3200.4)), "3200MHz");
         // 取不到值时统一显示两个短横，而不是 0
         assert_eq!(fmt_hwdetail(SensorKind::Temperature, None), "--");
     }

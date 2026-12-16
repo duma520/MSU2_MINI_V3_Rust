@@ -451,6 +451,10 @@ impl Device {
     /// 与 Python 一样是可被唤醒的等待（`sleep_event`），这里分 50ms 片轮询
     /// 唤醒标志，让切页/停止能立刻生效，不用等满一个长周期。
     pub fn power_wait(&self, base: f64) {
+        // 离线效果图捕获模式不真正等渲染节拍，避免生成一批图要等几十秒。
+        if crate::pages::portrait_layout::capture_is_on() {
+            return;
+        }
         let secs = base * self.power_factor();
         if secs <= 0.0 {
             return;

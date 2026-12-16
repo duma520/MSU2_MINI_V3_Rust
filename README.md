@@ -51,11 +51,11 @@
 
 ### 1.3 和 Python 版的关系
 
-| | Python 版 v5.40.0 | Rust 版 v3.8.0 |
+| | Python 版 v5.40.0 | Rust 版 v3.9.0 |
 |---|---|---|
-| 源码 | 单文件 17608 行 | 87 个模块，26,114 行，最大单文件 868 行（`app/settings.rs`），全部 ≤1000 行 |
+| 源码 | 单文件 17608 行 | 88 个模块，31,594 行，最大单文件 965 行（`app/ui.rs`），全部 ≤1000 行 |
 | 界面 | PySide6 | eframe/egui 0.29 |
-| 启动 | 需打包（Nuitka），冷启动数秒 | 单 exe 26.0 MB，双击即开 |
+| 启动 | 需打包（Nuitka），冷启动数秒 | 单 exe 约 26.8 MB，双击即开 |
 | 内存 | 300MB+ 起步 | 210MB（含 GPU 上下文） |
 | 协议 | — | **字节级兼容**，同一块屏两个版本都能驱动 |
 | API | 33 条路由 | 33 条路由，字段与响应结构不变 |
@@ -85,7 +85,7 @@
 ### 2.2 第一次启动，按这五步
 
 1. **插屏幕**。插上后打开「设备管理器 → 端口(COM 和 LPT)」，确认多出一个 `COMx`（比如 `COM3`）。看不到说明驱动没装，去屏幕厂商页面装 CH34x/CH343 驱动。
-2. **双击 `MSU2_MINI_V3_Rust.exe`**。会出现一个窗口，标题是「USB副屏工具 v3.8.0」。
+2. **双击 `MSU2_MINI_V3_Rust.exe`**。会出现一个窗口，标题是「USB副屏工具 v3.9.0」。
 3. **看顶部三个标签**：中控 / 电视墙 / 关于。默认在中控。
 4. **看左侧设备列表**。如果显示「屏幕1 ●」（绿点），说明已经连上了。如果显示「○」（灰点），等 10~15 秒，程序每 15 秒扫一次串口。
 5. **点「主控」标签里的页面下拉框**，随便选一个（比如「时间」）。屏幕上应该立刻出现画面。
@@ -230,7 +230,7 @@
 | 能效等级 | 0~5 | 0 | 每帧实际等待 = `基准等待 × 能效系数`，系数 0→1.0、1→4.0、2→3.0、3→2.0、4→1.5、5→1.2 | 笔记本用 2~3 |
 | 防烧屏 | 开关 | 开 | 每帧画面随机偏移 1~2 像素，防止长期显示同一内容留下残影 | 常开 |
 | 实时预览 | 开关 | 开 | 是否在界面里显示屏幕画面 | 想省 CPU 可关 |
-| 竖屏页面布局 | 开关（`portrait_layout`） | 关（0） | 开启后，所有画布类显示页（关于、跑马灯、ping、进程、计时器、备忘、待办、世界时钟、农历、仪表盘、硬件详情、天气、行情、热搜、电池、DeepSeek、音乐、API、自定义页面）统一改用 **80×160 竖屏版布局**：短文字自动选字号居中/折行，多行列表按屏宽重排，横向进度条与柱图按比例压到竖屏中部堆叠；「网络流量」「磁盘读写」自动复用专用竖屏版；时间/系统状态/动图/相册/屏幕镜像/相机等设备端页面保持原样。方向码 0~3 在竖屏布局下按竖屏口归一（预旋转后发 160×80 帧）。实时生效并自动保存 | 屏幕竖着挂、想让 30 页内容都按竖向排版时开启；关闭则保持与 Python 原版逐像素一致的横屏布局 |
+| 竖屏页面布局 | 开关（`portrait_layout`） | 关（0） | 开启后，所有画布类显示页（关于、跑马灯、ping、进程、计时器、纪念日、待办、世界时钟、农历、仪表盘、硬件详情、天气、行情、热搜、电池、DeepSeek、音乐、API、自定义页面）统一改用 **80×160 竖屏版布局**：短文字自动选字号居中/折行，多行列表按屏宽重排，横向进度条与柱图按比例压到竖屏中部堆叠；「网络流量」「磁盘读写」自动复用专用竖屏版；时间/系统状态/动图/相册/屏幕镜像/相机等设备端页面保持原样。方向码 0~3 在竖屏布局下按竖屏口归一（预旋转后发 160×80 帧）。关于/农历/跑马灯/硬件详情/自定义两项等页面按竖屏单独排版（日期与 URL 在标点处折行、跑马灯完整文字纵向滚动、硬件读数字号放大、自定义图表改为上下两块柱状图）；可用 `--portrait-real-gallery [--network] 输出目录` 让内置假设备跑真实页面渲染入口，导出 15 个离线页面（加 `--network` 额外尝试天气/行情/热搜/电池/DeepSeek/音乐/指令 7 页）的正立竖屏效果图与总览图。实时生效并自动保存 | 屏幕竖着挂、想让 30 页内容都按竖向排版时开启；关闭则保持与 Python 原版逐像素一致的横屏布局 |
 | LCD 分辨率 | 六选一 | 自动检测 | 「自动检测」按握手上报的值；选了具体型号就不再检测 | 画面错位时先改回自动检测 |
 | 竖屏页面朝向（兜底） | 分组：一个全局开关「竖屏页面整体翻转 180°（对所有屏幕生效）」 | 关 | 厂家焊接方向相反时勾选：实物画面转正，与程序里的正立预览一致。只影响第 28/29 两个竖屏专页；实时生效并保存。勾选/取消会把**所有已连接屏幕**的 `portrait_flip` 写成同一值并逐屏落盘，新接入屏幕沿用全局默认值；各屏显示为全部已翻转时才呈勾选态。单屏微调用主控页右栏「竖屏整体翻转 180°」复选框，或在竖屏页按「切换方向」键 | 实物画面与程序预览上下颠倒或左右镜像时切换；多屏或不同批次焊接方向不一致时逐屏用单屏入口微调 |
 | 页面轮播 | 开关 + 间隔秒 | 关 / 10 秒 | 到点自动翻到下一页 | 想当电子相框/展示牌时开 |
@@ -501,7 +501,7 @@ MQTT_PASSWORD=xxxxxxxx
 |---|---|
 | `/`、`/api`、`/docs` | 内置控制台网页（HTML） |
 | `/api/health` | `{"ok":true,"time":1797271796.99}` |
-| `/api/version` | `{"ok":true,"name":"USB副屏工具","version":"3.8.0","build_date":"2026-12-17","author":"杜玛","license":"MIT","github":"..."}` |
+| `/api/version` | `{"ok":true,"name":"USB副屏工具","version":"3.9.0","build_date":"2026-12-17","author":"杜玛","license":"MIT","github":"..."}` |
 | `/api/info` | 接口清单 |
 | `/api/pages` | `{"ok":true,"pages":[{"id":0,"name":"动图"},...30 项]}` |
 | `/api/devices` | `{"ok":true,"count":1,"devices":[{"name":"屏幕1","index":0,"port":"","connected":false,"firmware":0,"serial":"","page":"时间","current":1}]}` |
@@ -798,6 +798,7 @@ curl http://127.0.0.1:8632/api/config
 
 | 版本 | 日期 | 一句话变更 |
 |---|---|---|
+| 3.9.0 | 2026-12-17 | 竖屏布局补齐全部画布页真实渲染：关于/农历/跑马灯（完整文字纵向滚动）/硬件详情（读数字号放大、修 0MHz）/自定义两项图表（上下双柱状图）、纪念日/待办示例数据；新增标点优先折行 `wrap_smart` 与 `--portrait-real-gallery` 真实页面效果图（15 离线页 + 总览，`--network` 可含联网页）；单元测试共 321 项全部通过 |
 | 3.8.0 | 2026-12-17 | 接入协议补 ZeroMQ REP（端口=HTTP+3，内置 ZMTP 3.x NULL 机制零依赖实现，REQ/REP 单条 JSON，pyzmq 27 实测互通）；`/api/protocols` 增至 11 项；新增 3 个单元测试 + 1 个 `#[ignore]` pyzmq 互操作测试 |
 | 3.7.0 | 2026-12-16 | ① 配色方案系统完整移植：内置 261 个色系 / 2057 色、方案搜索/新建/重命名/删除、自定义方案落盘、取色器 + RGB 三通道 + 48 个常用预设色、速度单位变色一键套方案；② 新增「竖屏页面布局」开关（`portrait_layout`，默认关）：画布类页面自动重排为 80×160 竖屏版（文字重选字号折行、词级不拆、图表横条等比压缩堆叠、超长自动缩放；网速/磁盘页复用专用竖屏版），并提供 `--portrait-gallery` 离屏生成竖屏效果图 |
 | 3.6.0 | 2026-12-16 | 屏幕镜像补 `PrintWindow` 优先（失败三次后回落 BitBlt 区域）；接入协议补 Unix Domain Socket（AF_UNIX JSON 行）与纯标准库 MQTT 3.1.1 客户端（命令/响应/投屏帧），另补 stdin 管道；`/api/protocols` 增至 10 项；ZeroMQ/gRPC 明确未移植 |
@@ -869,7 +870,7 @@ src/
 ├── config/        配置（mod 常量与页面表、settings、store、color、colors、color_schemes、color_schemes_data）
 ├── device/        设备（discovery、runtime、daemon、lcd、frame、keypoll、screenshot、camera、flash、flash_burn、sfr_desc）
 ├── hwmon/         监控（mod 三源调度、system、libre、aida64、sys_refresh）
-├── pages/         30 页（mod、device_pages、graph_pages、gauge_pages、net_pages、text_pages、cache、portrait_pages、portrait_layout）
+├── pages/         30 页（mod、device_pages、graph_pages、gauge_pages、net_pages、text_pages、cache、portrait_pages、portrait_layout、portrait_gallery）
 ├── protocol/      协议（commands、transport）
 ├── render/        渲染（canvas、font、gb2312、image_load、minimark、pages_render、portrait）
 └── util/          工具（env、log、paths、proc、lunar、time_fmt、single_instance、autostart、lockwatch）
@@ -883,8 +884,11 @@ src/
 # 类型检查（快）
 cargo check --bins
 
-# 全部单元测试（当前 316 项）
+# 全部单元测试（当前 321 项）
 cargo test --bins
+
+# 离屏生成「真实页面」竖屏效果图（15 个离线页面 + 总览图；加 --network 额外尝试 7 个联网页）
+cargo run -- --portrait-real-gallery scaffold\portrait_real_gallery
 
 # 发布构建
 cargo build --release

@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use crate::config;
 use crate::config::color::Rgb;
@@ -22,6 +24,34 @@ use crate::render::Canvas;
 
 pub const PORTRAIT_W: u32 = 80;
 pub const PORTRAIT_H: u32 = 160;
+
+/// 离线效果图捕获开关（`--portrait-real-gallery` 专用）。
+///
+/// 打开后 `send_portrait` / `send_canvas_with_preview` 只把「人眼所见」的
+/// 竖屏逻辑画布存进捕获槽，不预旋转、不碰串口；正常运行时恒为 false，零影响。
+static CAPTURE_ON: AtomicBool = AtomicBool::new(false);
+static CAPTURE_CANVAS: Mutex<Option<Canvas>> = Mutex::new(None);
+
+pub fn capture_begin() {
+    CAPTURE_ON.store(true, Ordering::SeqCst);
+    *CAPTURE_CANVAS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+pub fn capture_end() {
+    CAPTURE_ON.store(false, Ordering::SeqCst);
+}
+
+pub fn capture_is_on() -> bool {
+    CAPTURE_ON.load(Ordering::SeqCst)
+}
+
+pub fn capture_store(canvas: Canvas) {
+    *CAPTURE_CANVAS.lock().unwrap_or_else(|e| e.into_inner()) = Some(canvas);
+}
+
+pub fn capture_take() -> Option<Canvas> {
+    CAPTURE_CANVAS.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
 
 /// 纯文字/画布页面的竖屏重排覆盖；这些页面的 `send_canvas` 在开关打开时自动改走竖屏布局。
 /// 不含：竖屏专页（本来就是竖屏）、设备端字库/图库页（固件旋转）。
@@ -61,6 +91,10 @@ pub fn active_for(dev: &Arc<Device>, page_id: i32) -> bool {
 
 /// 竖屏逻辑画布 → 设备帧预旋转 → 发送（预览用正立逻辑图）。
 pub fn send_portrait(dev: &Arc<Device>, logical: &Canvas) -> Result<(), String> {
+    if capture_is_on() {
+        capture_store(logical.clone());
+        return Ok(());
+    }
     let (dir, flip) = {
         let rt = dev.rt();
         (rt.lcd_change_now.rem_euclid(4), rt.config.portrait_flip != 0)
@@ -347,17 +381,47 @@ fn wrap_smart(text: &str, f: &crate::render::font::LoadedFont, max_w: i32, allow
         out
     }
     fn hard_split(tok: &str, f: &crate::render::font::LoadedFont, max_w: i32, out: &mut Vec<String>) -> String {
-        // 把超长单字按字符拆到 max_w 内；返回最后一行残余
+        // 把超长单字拆到 max_w 内；返回最后一行残余（不压入 out）。
+        // 策略：先把整串按标点（- . / : _ ,）切成段，再尽量把相邻段装进一行。
+        // 这样 "github.com/duma520" 会优先在 '/' 之后断开而不是一溢出就在早先的 '.' 处切，
+        // 日期也尽量保留 "YYYY-MM-DD" 的连贯片段；个别段本身超宽时才逐字符硬切。
+        let mut segs: Vec<String> = Vec::new();
         let mut cur = String::new();
         for ch in tok.chars() {
-            let mut trial = cur.clone();
-            trial.push(ch);
-            if f.measure(&trial) > max_w && !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
-            }
             cur.push(ch);
+            if matches!(ch, '-' | '.' | '/' | ':' | '_' | ',') {
+                segs.push(std::mem::take(&mut cur));
+            }
         }
-        cur
+        if !cur.is_empty() {
+            segs.push(cur);
+        }
+        let mut line = String::new();
+        for seg in segs {
+            let mut trial = line.clone();
+            trial.push_str(&seg);
+            if f.measure(&trial) <= max_w {
+                line = trial;
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            if f.measure(&seg) <= max_w {
+                line = seg;
+                continue;
+            }
+            // 单个段太宽：逐字符硬切，剩余部分留在 line 里。
+            for ch in seg.chars() {
+                let mut t2 = line.clone();
+                t2.push(ch);
+                if f.measure(&t2) > max_w && !line.is_empty() {
+                    out.push(std::mem::take(&mut line));
+                }
+                line.push(ch);
+            }
+        }
+        line
     }
     let mut lines: Vec<String> = Vec::new();
     for para in text.split('\n') {
@@ -480,19 +544,27 @@ pub fn simple_text_canvas(text: &str, px: u32, front: Rgb, back: Rgb) -> Canvas 
 }
 
 pub fn lines_canvas(lines: &[String], px: u32, front: Rgb, back: Rgb) -> Canvas {
+    let colored: Vec<(String, Rgb)> = lines.iter().map(|l| (l.clone(), front)).collect();
+    lines_canvas_multi(&colored, px, back)
+}
+
+/// 多色逐行版：每个原始行带自己的前景色，折行后各段继承该颜色（农历三色行、天气等用）。
+pub fn lines_canvas_multi(lines: &[(String, Rgb)], px: u32, back: Rgb) -> Canvas {
     let mut c = Canvas::filled(PORTRAIT_W, PORTRAIT_H, back);
     // 逐行保留原有换行边界：先在原字号下看折行后是否超页高，超了再逐级缩字号。
     let mut size = px.max(8).min(60);
-    let mut chosen: Option<(crate::render::font::LoadedFont, Vec<String>, i32)> = None;
+    let mut chosen: Option<(crate::render::font::LoadedFont, Vec<(String, Rgb)>, i32)> = None;
     loop {
         if let Some(f) = crate::render::pages_render::font(size) {
             let lh = size as i32 + 3;
-            let mut wrapped: Vec<String> = Vec::new();
-            for line in lines {
+            let mut wrapped: Vec<(String, Rgb)> = Vec::new();
+            for (line, col) in lines {
                 if line.trim().is_empty() {
-                    wrapped.push(String::new());
+                    wrapped.push((String::new(), *col));
                 } else {
-                    wrapped.extend(wrap_smart(line, &f, TEXT_MAX_W, true));
+                    for seg in wrap_smart(line, &f, TEXT_MAX_W, true) {
+                        wrapped.push((seg, *col));
+                    }
                 }
             }
             if wrapped.len() as i32 * lh <= PORTRAIT_H as i32 - 8 || size <= 8 {
@@ -507,11 +579,62 @@ pub fn lines_canvas(lines: &[String], px: u32, front: Rgb, back: Rgb) -> Canvas 
     }
     if let Some((f, wrapped, lh)) = chosen {
         let mut y = 3i32;
-        for line in &wrapped {
+        for (line, col) in &wrapped {
             if y + lh > PORTRAIT_H as i32 + lh {
                 break;
             }
-            crate::render::font::draw_text(&mut c, line, 4, y, Some(&f), front, crate::render::font::Anchor::LeftAscender);
+            crate::render::font::draw_text(&mut c, line, 4, y, Some(&f), *col, crate::render::font::Anchor::LeftAscender);
+            y += lh;
+        }
+    }
+    c
+}
+
+/// 竖屏跑马灯：把完整文字按屏宽折行；放得下就居中静态显示，放不下就从下往上匀速滚动（循环无缝）。
+///
+/// 横屏跑马灯的画布只有 160px 宽，任何时刻屏外文字不在画布里；竖屏重排无法恢复屏外内容，
+/// 所以竖屏必须从配置原文重新排版，而不是对横屏帧做列切块。
+pub fn marquee_canvas(text: &str, px: u32, front: Rgb, back: Rgb, offset: f64) -> Canvas {
+    let mut c = Canvas::filled(PORTRAIT_W, PORTRAIT_H, back);
+    // 竖屏只有 80px 宽：跑马灯字号设上限 18，保证每行至少约 4 个中文字符（原字号 24 时一行仅 3 字，易出现孤字）。
+    // 用户把字号调小（8~18）仍然照常生效。
+    let size = px.clamp(8, 18);
+    let Some(f) = crate::render::pages_render::font(size) else {
+        return c;
+    };
+    // 用户可能用较长文字，先按原字号折行；若一行都放不下（超长无空格串）允许硬切。
+    let mut lines: Vec<String> = Vec::new();
+    for raw in text.split('\n') {
+        lines.extend(wrap_smart(raw, &f, TEXT_MAX_W, true));
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    let lh = size as i32 + 4;
+    let total_h = lines.len() as i32 * lh;
+    if total_h <= PORTRAIT_H as i32 - 6 {
+        let mut y = (PORTRAIT_H as i32 - total_h) / 2;
+        for line in &lines {
+            let w = f.measure(line);
+            let x = ((PORTRAIT_W as i32 - w) / 2).max(2);
+            crate::render::font::draw_text(&mut c, line, x, y, Some(&f), front, crate::render::font::Anchor::LeftAscender);
+            y += lh;
+        }
+        return c;
+    }
+    // 竖向滚动：一整轮 = 全部行 + 2 行空白间隔；offset 增大时内容向上移动。
+    let gap = lh * 2;
+    let cycle = (total_h + gap).max(1);
+    let off = offset.max(0.0).round() as i32 % cycle;
+    for round in 0..=2 {
+        let base = round * cycle - off;
+        let mut y = base;
+        for line in &lines {
+            if y + lh > 0 && y < PORTRAIT_H as i32 {
+                let w = f.measure(line);
+                let x = ((PORTRAIT_W as i32 - w) / 2).max(2);
+                crate::render::font::draw_text(&mut c, line, x, y, Some(&f), front, crate::render::font::Anchor::LeftAscender);
+            }
             y += lh;
         }
     }
@@ -676,5 +799,45 @@ mod tests {
         for (_, c) in pages {
             assert_eq!((c.width, c.height), (80, 160));
         }
+    }
+
+    #[test]
+    fn date_and_url_break_at_punctuation_not_between_characters() {
+        let Some(f) = crate::render::pages_render::font(14) else {
+            return;
+        };
+        let lines = wrap_smart("构建 2026-12-17 github.com/duma520", &f, TEXT_MAX_W, true);
+        assert_eq!(
+            lines.join("").chars().filter(|c| !c.is_whitespace()).collect::<String>(),
+            "构建2026-12-17github.com/duma520"
+        );
+        // 日期与域名断行必须落在 '-' / '.' / '/' 之后，不能出现 "2026-12-1" + "7"。
+        for l in &lines {
+            let t = l.trim_end();
+            if t.starts_with("2026-") {
+                assert!(t.ends_with('-'), "日期断行位置错误: {t}");
+            }
+            if t.contains("github") {
+                assert!(t.ends_with('.') || t.ends_with('/'), "网址断行位置错误: {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn marquee_portrait_wraps_full_text_and_scrolls_vertically() {
+        if crate::render::pages_render::font(24).is_none() {
+            return;
+        }
+        let long = "MSU2 MINI 竖屏布局效果演示 · 欢迎使用 USB 副屏工具 · 真实页面重排输出";
+        let a = marquee_canvas(long, 24, (0, 255, 0), (0, 0, 0), 0.0);
+        let b = marquee_canvas(long, 24, (0, 255, 0), (0, 0, 0), 40.0);
+        assert_eq!((a.width, a.height), (80, 160));
+        let ink = |c: &Canvas| (0..160).flat_map(|y| (0..80).map(move |x| (x, y))).filter(|&(x, y)| c.get_pixel(x, y) != (0, 0, 0)).count();
+        assert!(ink(&a) > 100 && ink(&b) > 100);
+        assert_ne!(a.data, b.data, "长文本应随偏移纵向滚动");
+        let short = marquee_canvas("短", 24, (0, 255, 0), (0, 0, 0), 40.0);
+        let short0 = marquee_canvas("短", 24, (0, 255, 0), (0, 0, 0), 0.0);
+        assert_eq!(short.data, short0.data, "放得下的短文本应静态居中");
+        assert!(ink(&short) > 20);
     }
 }

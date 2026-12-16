@@ -35,6 +35,17 @@ fn main() {
             let _ = pages::portrait_layout::write_gallery(std::path::Path::new(&dir));
             return;
         }
+        // 开发辅助：`--portrait-real-gallery [--network] <目录>` 用离线假设备跑真实页面
+        // 渲染入口，导出竖屏效果图（不联网、不占串口；加 --network 才额外尝试取数页）。
+        if let Some(pos) = args.iter().position(|a| a == "--portrait-real-gallery") {
+            let dir = args.get(pos + 1).cloned().unwrap_or_else(|| "portrait_real_gallery".to_string());
+            let network = args.iter().any(|a| a == "--network");
+            let _ = pages::portrait_gallery::write_real_gallery(
+                std::path::Path::new(&dir),
+                network,
+            );
+            return;
+        }
     }
 
     if let Some(existing) = util::single_instance::acquire() {

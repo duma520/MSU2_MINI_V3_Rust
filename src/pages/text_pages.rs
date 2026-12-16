@@ -20,6 +20,16 @@ use crate::util::time_fmt::mono_secs;
 pub fn show_about(dev: &Arc<Device>) -> Result<(), String> {
     super::first_frame(dev, config::SHOW_WIDTH, config::SHOW_HEIGHT);
     let lines = about_lines();
+    // 竖屏：直接按文本行折行（逐行保留日期/网址标点断点），不经过横屏画布的空列切块，
+    // 否则列切块会把 "2026-12-17" / "github.com/duma520" 在字符间隙劈成两段。
+    if super::portrait_layout::active_for(dev, config::ABOUT_PAGE_ID) {
+        // 80px 宽下用 12px：网址 "github.com/duma520" 正好能在 '/' 后断成 "github.com/" + "duma520"，
+        // 14px 时前缀略超 72px 会在 "github." 后断，域名的点显得断得别扭。
+        let c = super::portrait_layout::lines_canvas(&lines, 12, (255, 255, 255), (0, 0, 0));
+        super::portrait_layout::send_portrait(dev, &c)?;
+        dev.power_wait(5.0);
+        return Ok(());
+    }
     let mut c = Canvas::filled(config::SHOW_WIDTH, config::SHOW_HEIGHT, (0, 0, 0));
     if let Some(f) = page_font(14) {
         for (i, line) in lines.iter().take(5).enumerate() {
@@ -60,7 +70,7 @@ pub fn show_marquee(dev: &Arc<Device>) -> Result<(), String> {
         crate::device::lcd::lcd_add(dev, 0, 0, config::SHOW_WIDTH, config::SHOW_HEIGHT);
     }
 
-    let (text, px, color, bg, speed) = {
+    let (text, px, color, bg, speed, offset) = {
         let rt = dev.rt();
         let t = if rt.config.marquee_text.trim().is_empty() {
             " ".to_string()
@@ -73,16 +83,28 @@ pub fn show_marquee(dev: &Arc<Device>) -> Result<(), String> {
             cfg_color(&rt.config.marquee_color),
             cfg_color(&rt.config.marquee_bg_color),
             (rt.config.marquee_speed as f64).max(0.5),
+            rt.marquee_offset,
         )
     };
+
+    // 竖屏跑马灯：竖屏专用纵向滚动。横屏画布只含「当前窗口可见片段」，重排它只会得到残片；
+    // 这里直接对完整文字折行后整页滚动（配置项与速度、颜色、字号照旧生效）。
+    if super::portrait_layout::active_for(dev, config::MARQUEE_PAGE_ID) {
+        let c = super::portrait_layout::marquee_canvas(&text, px, color, bg, offset);
+        let cur = offset + speed;
+        dev.rt().marquee_offset = if cur > 1.0e7 { 0.0 } else { cur };
+        super::portrait_layout::send_portrait(dev, &c)?;
+        dev.power_wait(0.05);
+        return Ok(());
+    }
 
     let mut c = Canvas::filled(config::SHOW_WIDTH, config::SHOW_HEIGHT, bg);
     let text_w = match page_font(px) {
         Some(f) => {
             let w = f.measure(&text);
             let total = config::SHOW_WIDTH as i32 + w + 20;
-            let offset = (dev.rt().marquee_offset as i32).rem_euclid(total.max(1));
-            let x = config::SHOW_WIDTH as i32 - offset;
+            let off = (offset as i32).rem_euclid(total.max(1));
+            let x = config::SHOW_WIDTH as i32 - off;
             let y = (config::SHOW_HEIGHT as i32 - px as i32) / 2;
             font::draw_text(&mut c, &text, x, y, Some(&f), color, Anchor::LeftAscender);
             // 尾巴也快进屏时，右侧再画一份 → 无缝
@@ -103,7 +125,7 @@ pub fn show_marquee(dev: &Arc<Device>) -> Result<(), String> {
     };
     let _ = text_w;
 
-    let cur = dev.rt().marquee_offset + speed;
+    let cur = offset + speed;
     dev.rt().marquee_offset = if cur > 1.0e7 { 0.0 } else { cur };
 
     super::send_canvas(dev, &c)?;
@@ -259,9 +281,10 @@ pub fn show_timer(dev: &Arc<Device>) -> Result<(), String> {
         let rt = dev.rt();
         (rt.timer_remaining, rt.timer_running)
     };
+    // 状态前缀用 ASCII：字体缺 ▶/⏸ 字形时会画成方框（竖屏实拍效果图里踩到过）。
     let text = format!(
         "{} {:02}:{:02}",
-        if running { "▶" } else { "⏸" },
+        if running { ">" } else { "||" },
         remaining / 60,
         remaining % 60
     );
@@ -340,7 +363,11 @@ pub fn todo_fingerprint(dev: &Arc<Device>) -> String {
 /// 待办页：`□ 内容`，最多 5 行。
 pub fn show_todo(dev: &Arc<Device>) -> Result<(), String> {
     super::first_frame(dev, config::SHOW_WIDTH, config::SHOW_HEIGHT);
-    let lines = todo_lines(&dev.rt().config.todo_items);
+    // 竖屏版宽度只有 80px：横屏的「截 16 字」会把较长条目截掉后半句，
+    // 这里不再预截断，交给竖屏折行按整页高度自动缩字号排完整内容。
+    let portrait = super::portrait_layout::active_for(dev, config::TODO_PAGE_ID);
+    let items = dev.rt().config.todo_items.clone();
+    let lines = todo_lines_for(&items, if portrait { 64 } else { 16 });
     let back = cfg_color(&dev.rt().config.memo_bg_color);
     let front = cfg_color(&dev.rt().config.todo_text_color);
     super::lines_text(dev, &lines, 14, front, back, 0, 15, 4)?;
@@ -350,13 +377,18 @@ pub fn show_todo(dev: &Arc<Device>) -> Result<(), String> {
 
 /// 生成待办行文本（前缀 `□ `，截 16 字）。
 pub fn todo_lines(items: &[String]) -> Vec<String> {
+    todo_lines_for(items, 16)
+}
+
+/// 生成待办行文本（前缀 `□ `，按 `max_chars` 预截断）。横屏用 16，竖屏用 64。
+pub fn todo_lines_for(items: &[String], max_chars: usize) -> Vec<String> {
     let mut out: Vec<String> = items
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .take(5)
         .map(|s| {
-            let short: String = s.chars().take(16).collect();
+            let short: String = s.chars().take(max_chars).collect();
             format!("□ {short}")
         })
         .collect();
@@ -436,6 +468,18 @@ fn pad_width(s: &str, width: usize) -> String {
 pub fn show_lunar(dev: &Arc<Device>) -> Result<(), String> {
     super::first_frame(dev, config::SHOW_WIDTH, config::SHOW_HEIGHT);
     let (l1, l2, l3) = lunar_lines();
+    // 竖屏：三行分别带色折行排版，日期/农历行不会在空列处被撕裂。
+    if super::portrait_layout::active_for(dev, config::LUNAR_PAGE_ID) {
+        let cols: Vec<(String, Rgb)> = vec![
+            (l1.clone(), (255, 255, 255)),
+            (l2.clone(), (255, 200, 0)),
+            (l3.clone(), (255, 255, 255)),
+        ];
+        let c = super::portrait_layout::lines_canvas_multi(&cols, 18, (0, 0, 0));
+        super::portrait_layout::send_portrait(dev, &c)?;
+        dev.power_wait(1.0);
+        return Ok(());
+    }
     let mut c = Canvas::filled(config::SHOW_WIDTH, config::SHOW_HEIGHT, (0, 0, 0));
     if let Some(f) = page_font(18) {
         font::draw_text(&mut c, &l1, 4, 4, Some(&f), (255, 255, 255), Anchor::LeftAscender);

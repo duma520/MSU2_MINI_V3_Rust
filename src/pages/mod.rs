@@ -17,6 +17,7 @@ pub mod device_pages;
 pub mod gauge_pages;
 pub mod graph_pages;
 pub mod net_pages;
+pub mod portrait_gallery;
 pub mod portrait_layout;
 pub mod portrait_pages;
 pub mod text_pages;
@@ -237,6 +238,10 @@ pub fn send_canvas_with_preview(
     canvas: &crate::render::Canvas,
     preview: &crate::render::Canvas,
 ) -> Result<(), String> {
+    if portrait_layout::capture_is_on() {
+        portrait_layout::capture_store(preview.clone());
+        return Ok(());
+    }
     let ok = crate::device::frame::send_canvas_with_preview(dev, canvas, preview);
     if ok {
         Ok(())
