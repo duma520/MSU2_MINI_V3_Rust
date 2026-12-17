@@ -179,7 +179,15 @@ fn general(ui: &mut Ui, cfg: &mut Config) -> bool {
         &["中文", "English"],
         "影响页面名称与部分界面文字",
     );
-    ch |= int_slider(ui, "刷新帧率 (fps)", &mut cfg.fps_var, 1, 60, "每秒向屏幕推几帧，越高越流畅也越费电");
+    ch |= int_slider(ui, "采集帧率 (fps)", &mut cfg.fps_var, 1, 60, "屏幕镜像 / 相机 / 相册的采集取帧上限，越高越流畅也越费电");
+    ch |= int_row(
+        ui,
+        "屏幕刷新间隔 (毫秒)",
+        &mut cfg.refresh_interval_ms,
+        50,
+        5000,
+        "流量 / 磁盘等实时图表页面的目标刷新间隔；越小越快越费电（默认 200）。整帧经串口发送的实际耗时超过它时，以串口带宽为准",
+    );
     ch |= bool_row(ui, "开机自启", &mut cfg.auto_start, "写入 HKCU 的 Run 项，登录后自动运行");
     ch |= int_row(ui, "息屏超时 (秒)", &mut cfg.screen_off_timeout, 0, 86400, "0 表示永不息屏");
     ch |= bool_row(ui, "画面预览", &mut cfg.preview_enabled, "在电脑上显示屏幕当前内容（多占一点内存）");

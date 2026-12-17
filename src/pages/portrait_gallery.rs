@@ -43,7 +43,7 @@ fn sample_config() -> Config {
     ];
     c.todo_items = vec![
         "买牛奶和咖啡豆".to_string(),
-        "提交 Release v3.8.0 说明".to_string(),
+        format!("提交 Release v{} 说明", config::PROGRAM_VERSION),
         "整理竖屏布局效果截图".to_string(),
         "周末给自行车换链条".to_string(),
     ];

@@ -59,6 +59,8 @@ pub struct Runtime {
     pub last_frame_ok_time: f64,
     pub last_frame_fail_time: f64,
     pub frame_fail_count: u64,
+    /// 连续整帧写入失败次数（成功一次清零）：连续多次失败说明链路已死，主动判掉线重连。
+    pub frame_fail_streak: u32,
     pub write_error_seq: u64,
     pub last_write_error: String,
     pub last_write_error_time: f64,
@@ -78,6 +80,8 @@ pub struct Runtime {
     pub adc_det: u16,
     pub adc_fail_count: u32,
     pub comm_fail_count: u32,
+    /// 连续读空/读回无效响应次数（`note_comm_ok()` 清零）：连续多次失败判掉线。
+    pub comm_fail_streak: u32,
 
     // ---- 渲染缓存 ----
     pub color_use: u16,
@@ -184,6 +188,7 @@ impl Runtime {
             last_frame_ok_time: 0.0,
             last_frame_fail_time: 0.0,
             frame_fail_count: 0,
+            frame_fail_streak: 0,
             write_error_seq: 0,
             last_write_error: String::new(),
             last_write_error_time: 0.0,
@@ -201,6 +206,7 @@ impl Runtime {
             adc_det: 0,
             adc_fail_count: 0,
             comm_fail_count: 0,
+            comm_fail_streak: 0,
             color_use: crate::config::colors::RED,
             gif_num: 0,
             second_pass: 0,
@@ -329,6 +335,9 @@ impl Device {
         let mut rt = self.rt();
         if rt.device_state != state {
             rt.device_state = state;
+            // 状态切换时清零连续失败计数：重新连接后从干净状态开始观察链路。
+            rt.frame_fail_streak = 0;
+            rt.comm_fail_streak = 0;
             if state == 1 {
                 rt.connected_time = now;
             }
@@ -383,6 +392,7 @@ impl Device {
         let mut rt = self.rt();
         rt.comm_ok_time = now;
         rt.comm_fail_count = 0;
+        rt.comm_fail_streak = 0;
         rt.adc_fail_count = 0;
         rt.last_comm_note.clear();
     }
@@ -469,6 +479,14 @@ impl Device {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// 实时图表/数据页面（流量、磁盘、自定义图表）的目标刷新间隔（秒）。
+    /// 取自当前屏幕配置的 `refresh_interval_ms`，非法值兜底为 200ms。
+    pub fn refresh_interval_secs(&self) -> f64 {
+        let ms = self.rt().config.refresh_interval_ms;
+        let ms = if ms <= 0 { 200 } else { ms.clamp(50, 5000) };
+        ms as f64 / 1000.0
     }
 
     /// 每屏配置的当前页面（多屏隔离：每屏有自己的 state_machine）。
@@ -580,6 +598,20 @@ impl Device {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// 渲染线程退出（含 panic 展开）时复位标记，让扫描线程可以重新拉起它。
+    pub fn mark_render_thread_stopped(&self) {
+        self.thread_started
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 拉起新渲染线程前把继续运行标志和唤醒标志恢复为干净状态。
+    pub fn prepare_render_thread(&self) {
+        self.alive
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.wake
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// 采集线程是否已启动。
     pub fn capture_thread_started(&self) -> bool {
         self.capture_started
@@ -589,6 +621,20 @@ impl Device {
     pub fn mark_capture_thread_started(&self) {
         self.capture_started
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// 采集线程退出（含 panic 展开）时复位标记。
+    pub fn mark_capture_thread_stopped(&self) {
+        self.capture_started
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 拉起新采集线程前恢复共享的继续运行标志。
+    pub fn prepare_capture_thread(&self) {
+        self.alive
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.capture_running
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// 采集线程的「继续运行」标志，交给 `screenshot::run` 轮询。

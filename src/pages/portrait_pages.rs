@@ -175,6 +175,7 @@ pub fn show_netspeed_portrait(dev: &Arc<Device>) -> Result<(), String> {
     }
 
     let now = mono_secs();
+    let interval = dev.refresh_interval_secs();
     let (sent_total, recv_total) = hwmon::sys_refresh::net_totals();
     let last_snap = {
         let rt = dev.rt();
@@ -205,7 +206,8 @@ pub fn show_netspeed_portrait(dev: &Arc<Device>) -> Result<(), String> {
         rt.last_data_half = new_half;
         rt.netspeed_plot.first.push(shown_sent);
         rt.netspeed_plot.second.push(shown_recv);
-        rt.wait_time += 1.0 - dt;
+        // 目标刷新间隔来自「设置 → 通用 → 屏幕刷新间隔」，默认 200ms。
+        rt.wait_time += interval - dt;
     }
 
     let (cfg, plot) = {
@@ -268,6 +270,7 @@ pub fn show_diskio_portrait(dev: &Arc<Device>) -> Result<(), String> {
     }
 
     let now = mono_secs();
+    let interval = dev.refresh_interval_secs();
     let (rd, wr) = hwmon::sys_refresh::disk_totals();
     let last_snap = {
         let rt = dev.rt();
@@ -292,7 +295,7 @@ pub fn show_diskio_portrait(dev: &Arc<Device>) -> Result<(), String> {
         rt.diskio_last_time = now;
         rt.diskio_plot.first.push(rates.0);
         rt.diskio_plot.second.push(rates.1);
-        rt.wait_time += 1.0 - dt;
+        rt.wait_time += interval - dt;
     }
 
     let (cfg, plot) = {
@@ -324,8 +327,6 @@ pub fn show_diskio_portrait(dev: &Arc<Device>) -> Result<(), String> {
     let w = dev.rt().wait_time;
     if w > 0.0 {
         dev.power_wait(w);
-    } else {
-        dev.power_wait(0.5);
     }
     Ok(())
 }

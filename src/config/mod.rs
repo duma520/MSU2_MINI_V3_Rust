@@ -14,7 +14,7 @@ pub mod store;
 pub use settings::Config;
 
 pub const PROGRAM_TITLE: &str = "USB副屏工具";
-pub const PROGRAM_VERSION: &str = "3.9.0";
+pub const PROGRAM_VERSION: &str = "3.11.0";
 pub const PROGRAM_AUTHOR: &str = "杜玛";
 pub const PROGRAM_GITHUB: &str = "https://github.com/duma520/MSU2_MINI_V3_Rust";
 pub const PROGRAM_LICENSE: &str = "MIT";

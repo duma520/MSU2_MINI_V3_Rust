@@ -98,6 +98,7 @@ pub fn show_netspeed(dev: &Arc<Device>) -> Result<(), String> {
     }
 
     let now = mono_secs();
+    let interval = dev.refresh_interval_secs();
     let (sent_total, recv_total) = crate::hwmon::sys_refresh::net_totals();
     // ⚠ 先把快照取成值再 match：`match dev.rt().netspeed_last { Some(v) => ...
     // dev.rt().netspeed_last_time ... }` 里 scrutinee 的临时守卫活到整个 match 结束，
@@ -131,7 +132,7 @@ pub fn show_netspeed(dev: &Arc<Device>) -> Result<(), String> {
         rt.last_data_half = new_half;
         rt.netspeed_plot.first.push(shown_sent);
         rt.netspeed_plot.second.push(shown_recv);
-        rt.wait_time += 1.0 - dt;
+        rt.wait_time += interval - dt;
     }
 
     let (cfg, plot) = {
@@ -197,6 +198,7 @@ pub fn show_diskio(dev: &Arc<Device>) -> Result<(), String> {
     }
 
     let now = mono_secs();
+    let interval = dev.refresh_interval_secs();
     let (rd, wr) = crate::hwmon::sys_refresh::disk_totals();
     // 同 show_netspeed：match 的 scrutinee 不能是临时 `dev.rt()` 守卫，
     // 否则守卫活到整个 match 结束，分支里的 `dev.rt().diskio_last_time` 自锁。
@@ -223,7 +225,7 @@ pub fn show_diskio(dev: &Arc<Device>) -> Result<(), String> {
         rt.diskio_last_time = now;
         rt.diskio_plot.first.push(rates.0);
         rt.diskio_plot.second.push(rates.1);
-        rt.wait_time += 1.0 - dt;
+        rt.wait_time += interval - dt;
     }
 
     let mode = {
@@ -243,8 +245,6 @@ pub fn show_diskio(dev: &Arc<Device>) -> Result<(), String> {
     let w = dev.rt().wait_time;
     if w > 0.0 {
         dev.power_wait(w);
-    } else {
-        dev.power_wait(0.5);
     }
     Ok(())
 }

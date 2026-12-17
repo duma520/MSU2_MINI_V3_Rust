@@ -18,9 +18,25 @@ use crate::config::store;
 use crate::device::discovery;
 use crate::device::frame;
 use crate::device::keypoll;
-use crate::device::runtime::{table, Device};
+use crate::device::runtime::{table, Device, Runtime};
 use crate::util::log;
 use crate::util::time_fmt::mono_secs;
+
+/// 已连接设备多久没有任何成功的通信活动（心跳 / 按键轮询 / 画面刷新）就判定为掉线。
+pub const COMM_STALE_SECONDS: f64 = 30.0;
+/// 连接后的观察宽限期：握手/首帧初始化期间不做看护判定。
+const WATCH_GRACE_SECONDS: f64 = 5.0;
+
+/// 渲染线程的收尾守卫：无论正常退出还是 panic 展开，都复位「已启动」标记，
+/// 这样看护逻辑才能重新拉起它（否则标记永远为 true，attach 会被幂等检查直接跳过）。
+struct RenderThreadGuard(Arc<Device>);
+
+impl Drop for RenderThreadGuard {
+    fn drop(&mut self) {
+        self.0.mark_render_thread_stopped();
+        log::info(&format!("{} 渲染线程退出", self.0.name()));
+    }
+}
 
 /// 全局运行开关（关掉后所有线程有序退出）。
 pub struct Daemon {
@@ -77,6 +93,9 @@ fn scan_loop(d: Arc<Daemon>) {
             power_factor_of(&cfg)
         };
         scan_once();
+        // 看护独立于「端口扫描周期」：能效模式 1 的扫描间隔是 20 秒，但通信失效
+        // 必须在 5 秒粒度上被发现并重连，不能让省电设置拖慢自愈。
+        let mut since_watch = 0u64;
         // 分片睡，方便 stop 时快速退出
         let total = (5.0 * factor * 1000.0) as u64;
         let step = 200u64;
@@ -84,6 +103,14 @@ fn scan_loop(d: Arc<Daemon>) {
         while slept < total && d.is_running() {
             std::thread::sleep(Duration::from_millis(step));
             slept += step;
+            since_watch += step;
+            if since_watch >= 5000 {
+                since_watch = 0;
+                if watchdog_devices() {
+                    // 有设备被判掉线/线程被重新拉起：提前结束本轮睡眠，马上扫一轮重连。
+                    break;
+                }
+            }
         }
     }
     log::info("设备扫描线程退出");
@@ -215,6 +242,77 @@ pub fn scan_once() {
     }
 }
 
+/// 看护已连接的设备（每 5 秒调用一次）：
+/// - 渲染线程标记为「已启动」但实际已退出 → 重新拉起；
+/// - 自最后一次成功通信/画面刷新起超过 `COMM_STALE_SECONDS` → 判掉线并唤醒等待，
+///   由紧随其后的 `scan_once()` 走正常重连 + 重新初始化流程。
+///
+/// 返回 true 表示有设备状态被改动，扫描循环应立即进入下一轮重连。
+fn watchdog_devices() -> bool {
+    let now = mono_secs();
+    let mut changed = false;
+    for dev in table().sorted() {
+        let (connected, burning, young, started) = {
+            let rt = dev.rt();
+            (
+                rt.device_state == 1,
+                rt.burn_busy,
+                now - rt.connected_time < WATCH_GRACE_SECONDS,
+                dev.render_thread_started(),
+            )
+        };
+        if !connected || burning || young {
+            continue;
+        }
+        if !started {
+            log::throttled(
+                &format!("render-restart:{}", dev.index),
+                &format!("{} 渲染线程已不在运行，自动重新拉起", dev.name()),
+                10.0,
+            );
+            attach_threads(&dev);
+            changed = true;
+            continue;
+        }
+        let stale = {
+            let rt = dev.rt();
+            stale_comm_age(&rt, now)
+        };
+        if let Some(age) = stale {
+            log::info(&format!(
+                "{} 已 {age:.0} 秒没有成功的通信心跳/按键轮询/画面刷新，自动判定掉线并重连",
+                dev.name()
+            ));
+            dev.set_device_state(0);
+            dev.sleep_wake();
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// 纯判定：已连接设备距最后一次「有效活动」超过阈值时返回 Some(秒数)。
+///
+/// 有效活动取以下四者的最新值：成功收到回显 `comm_ok_time`、整帧发送成功
+/// `last_frame_ok_time`、心跳成功 `last_heartbeat_ok_time`、本次连接建立时间。
+/// 烧录中与未连接返回 None。
+pub fn stale_comm_age(rt: &Runtime, now: f64) -> Option<f64> {
+    if rt.device_state != 1 || rt.burn_busy {
+        return None;
+    }
+    let last = rt
+        .comm_ok_time
+        .max(rt.last_frame_ok_time)
+        .max(rt.last_heartbeat_ok_time)
+        .max(rt.connected_time);
+    let age = now - last;
+    if age > COMM_STALE_SECONDS {
+        Some(age)
+    } else {
+        None
+    }
+}
+
 /// 设备连上后，为它起渲染线程（幂等）。
 fn attach_threads(dev: &Arc<Device>) {
     if dev.render_thread_started() {
@@ -223,15 +321,19 @@ fn attach_threads(dev: &Arc<Device>) {
         attach_capture_thread(dev);
         return;
     }
+    // 先复位继续运行/唤醒标志并**先**置「已启动」再 spawn：线程可能一启动就退出，
+    // 若 spawn 后才置位会把守卫写回的 false 盖成 true，看护就再也拉不起它。
+    dev.prepare_render_thread();
+    dev.mark_render_thread_started();
     let d = dev.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("msu2-screen{}", d.index))
         .spawn(move || screen_loop(d))
         .is_ok();
     if spawned {
-        dev.mark_render_thread_started();
         log::info(&format!("{} 渲染线程已启动", dev.name()));
     } else {
+        dev.mark_render_thread_stopped();
         log::warn(&format!("{} 渲染线程启动失败", dev.name()));
     }
     attach_capture_thread(dev);
@@ -246,6 +348,8 @@ fn attach_capture_thread(dev: &Arc<Device>) {
     if dev.capture_thread_started() {
         return;
     }
+    dev.prepare_capture_thread();
+    dev.mark_capture_thread_started();
     let d = dev.clone();
     let running = dev.capture_running_flag();
     let spawned = std::thread::Builder::new()
@@ -253,15 +357,16 @@ fn attach_capture_thread(dev: &Arc<Device>) {
         .spawn(move || crate::device::screenshot::run(d, running))
         .is_ok();
     if spawned {
-        dev.mark_capture_thread_started();
         log::info(&format!("{} 采集线程已启动", dev.name()));
     } else {
+        dev.mark_capture_thread_stopped();
         log::warn(&format!("{} 采集线程启动失败", dev.name()));
     }
 }
 
 /// 单屏渲染主循环：健康心跳 + 按键轮询 + 页面渲染。
 fn screen_loop(dev: Arc<Device>) {
+    let _guard = RenderThreadGuard(dev.clone());
     let mut ks = keypoll::KeyState::new();
     dev.rt().wait_time = 0.0;
     dev.rt().last_thread_watch_time = mono_secs();
@@ -307,7 +412,6 @@ fn screen_loop(dev: Arc<Device>) {
             }
         }
     }
-    log::info(&format!("{} 渲染线程退出", dev.name()));
 }
 
 /// 健康心跳（对齐 Python `_device_health_tick`）。
@@ -368,6 +472,7 @@ pub fn device_health_tick(dev: &Arc<Device>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
 
     #[test]
     fn power_factor_table() {
@@ -386,5 +491,72 @@ mod tests {
         assert!(d.is_running());
         d.stop();
         assert!(!d.is_running());
+    }
+
+    #[test]
+    fn stale_comm_age_uses_latest_success_and_ignores_non_connected() {
+        let mut rt = Runtime::new(1, "COM1", Config::default());
+        rt.connected_time = 100.0;
+        rt.comm_ok_time = 0.0;
+        rt.last_frame_ok_time = 0.0;
+        rt.last_heartbeat_ok_time = 0.0;
+        rt.device_state = 0;
+        assert_eq!(stale_comm_age(&rt, 500.0), None, "未连接不看护");
+
+        rt.device_state = 1;
+        rt.connected_time = 100.0;
+        assert_eq!(stale_comm_age(&rt, 129.5), None);
+        let age = stale_comm_age(&rt, 131.0).expect("超过 30 秒判掉线");
+        assert!((age - 31.0).abs() < 1e-6);
+
+        // 任一类成功活动都会续期：整帧发送成功后不再判陈旧。
+        rt.last_frame_ok_time = 140.0;
+        assert_eq!(stale_comm_age(&rt, 150.0), None);
+        rt.last_heartbeat_ok_time = 160.0;
+        assert_eq!(stale_comm_age(&rt, 185.0), None);
+        assert!(stale_comm_age(&rt, 200.0).is_some());
+
+        // 烧录中不打扰。
+        rt.burn_busy = true;
+        assert_eq!(stale_comm_age(&rt, 999.0), None);
+    }
+
+    #[test]
+    fn fail_streaks_reset_on_reconnect_and_recovery() {
+        let d = Device::new(0, "", Config::default());
+        d.set_device_state(1);
+        {
+            let mut rt = d.rt();
+            rt.comm_fail_streak = 2;
+            rt.frame_fail_streak = 3;
+        }
+        d.note_comm_ok();
+        assert_eq!(d.rt().comm_fail_streak, 0);
+        assert_eq!(d.rt().frame_fail_streak, 3);
+
+        d.set_device_state(0);
+        assert_eq!(d.rt().frame_fail_streak, 0);
+        assert_eq!(d.rt().comm_fail_streak, 0);
+    }
+
+    #[test]
+    fn thread_markers_can_be_reset_for_respawn() {
+        let d = Device::new(0, "", Config::default());
+        d.prepare_render_thread();
+        d.mark_render_thread_started();
+        assert!(d.render_thread_started());
+        d.mark_render_thread_stopped();
+        assert!(!d.render_thread_started());
+        // 复位后重新拉起（先置位再 spawn 的语义）。
+        d.prepare_render_thread();
+        d.mark_render_thread_started();
+        assert!(d.render_thread_started());
+
+        d.prepare_capture_thread();
+        d.mark_capture_thread_started();
+        assert!(d.capture_thread_started());
+        d.mark_capture_thread_stopped();
+        assert!(!d.capture_thread_started());
+        d.stop_threads();
     }
 }

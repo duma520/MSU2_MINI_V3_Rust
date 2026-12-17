@@ -559,8 +559,19 @@ pub fn encode_bitmap(
 ///
 /// 只在当前页面是「屏幕镜像」或「相机视频」时才干活，其他页面直接睡。
 /// 抓到的最新帧写进 `rt.pending_frame`，页面渲染函数负责真正发出。
+/// 采集线程收尾守卫：复位「已启动」标记，看护逻辑才能重新拉起它。
+struct CaptureGuard(Arc<Device>);
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        self.0.mark_capture_thread_stopped();
+        log::info(&format!("{} 采集线程退出", self.0.name()));
+    }
+}
+
 pub fn run(dev: Arc<Device>, running: Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::Ordering;
+    let _guard = CaptureGuard(dev.clone());
 
     log::info(&format!("{} 采集线程启动", dev.name()));
     dev.rt().screenshot_last_limit_time = mono_secs();
@@ -640,7 +651,6 @@ pub fn run(dev: Arc<Device>, running: Arc<std::sync::atomic::AtomicBool>) {
         // 帧率控制（含能效降频）
         fps_control(&dev);
     }
-    log::info(&format!("{} 采集线程退出", dev.name()));
 }
 
 fn sleep_ms(ms: u64) {
@@ -704,8 +714,10 @@ pub fn fps_control(dev: &Arc<Device>) {
     };
     let period = 1.0 / fps;
 
-    let now = mono_secs();
-    let now_s = now / 1000.0;
+    // 注意：`mono_secs()` 返回的就是「秒」（as_secs_f64）。曾误写成 `now / 1000.0`，
+    // 导致与 `screenshot_last_limit_time`（秒）相减得到 −1.7e9 秒，wait_time 被永久
+    // 置为巨大正数，每帧都被 `wait.min(2.0)` 睡满 2 秒，采集线程实际只有 ~0.5 fps。
+    let now_s = mono_secs();
     let (elapse, wait) = {
         let mut rt = dev.rt();
         let mut elapse = now_s - rt.screenshot_last_limit_time;

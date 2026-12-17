@@ -122,6 +122,7 @@ fn config_writable(key: &str) -> Option<Kind> {
         "deepseek_refresh_interval",
         "deepseek_font_auto",
         "deepseek_font_size",
+        "refresh_interval_ms",
     ];
     const STR_FIELDS: &[&str] = &[
         "marquee_text",
@@ -222,6 +223,7 @@ fn set_int(cfg: &mut Config, key: &str, v: i32) -> Option<()> {
         "deepseek_refresh_interval" => cfg.deepseek_refresh_interval = v,
         "deepseek_font_auto" => cfg.deepseek_font_auto = v,
         "deepseek_font_size" => cfg.deepseek_font_size = v,
+        "refresh_interval_ms" => cfg.refresh_interval_ms = v,
         _ => return None,
     }
     Some(())

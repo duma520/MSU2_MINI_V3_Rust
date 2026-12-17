@@ -61,6 +61,9 @@ pub struct Config {
 
     // ---------- 采集参数 ----------
     pub fps_var: i32,
+    /// 流量/磁盘等实时图表页面的目标刷新间隔（毫秒，50~5000，默认 200）。
+    /// 越小越快、越费电；整帧经串口发送的实际耗时超过它时，以串口带宽为准。
+    pub refresh_interval_ms: i32,
     pub shrink_type: i32,
     pub anti_burn: i32,
     pub preview_enabled: i32,
@@ -270,6 +273,7 @@ impl Default for Config {
             select_window_hwnd: 0,
             preferred_com_port: String::new(),
             fps_var: 5,
+            refresh_interval_ms: 200,
             shrink_type: 1,
             anti_burn: 1,
             preview_enabled: 1,
@@ -532,6 +536,10 @@ impl Config {
         if self.fps_var > 60 {
             self.fps_var = 60;
         }
+        if self.refresh_interval_ms <= 0 {
+            self.refresh_interval_ms = 200;
+        }
+        self.refresh_interval_ms = self.refresh_interval_ms.clamp(50, 5000);
         if self.timer_minutes < 1 {
             self.timer_minutes = 1;
         }
@@ -547,5 +555,35 @@ impl Config {
         if self.zoom_scale < 1 {
             self.zoom_scale = 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_interval_defaults_to_200ms_and_old_json_fills_it() {
+        assert_eq!(Config::default().refresh_interval_ms, 200);
+        let old: Config = serde_json::from_str(r#"{"fps_var":7}"#).unwrap();
+        assert_eq!(old.refresh_interval_ms, 200);
+        assert_eq!(old.fps_var, 7);
+    }
+
+    #[test]
+    fn refresh_interval_is_clamped_to_safe_range() {
+        let mut c = Config::default();
+        c.refresh_interval_ms = 1;
+        c.sanitize();
+        assert_eq!(c.refresh_interval_ms, 50);
+        c.refresh_interval_ms = 999_999;
+        c.sanitize();
+        assert_eq!(c.refresh_interval_ms, 5000);
+        c.refresh_interval_ms = 0;
+        c.sanitize();
+        assert_eq!(c.refresh_interval_ms, 200);
+        c.refresh_interval_ms = 500;
+        c.sanitize();
+        assert_eq!(c.refresh_interval_ms, 500);
     }
 }

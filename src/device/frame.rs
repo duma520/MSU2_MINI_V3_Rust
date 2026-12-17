@@ -21,6 +21,10 @@ use crate::util::time_fmt::mono_secs;
 
 /// 画面停滞判定阈值（秒，会再乘能效倍数）。
 pub const FRAME_STALL_SECONDS: f64 = 20.0;
+/// 连续整帧写入失败达到这个次数 → 判定链路已死，主动掉线重连（否则要等硬件复位横幅或手点重连）。
+pub const FRAME_FAIL_STREAK_LIMIT: u32 = 4;
+/// 连续读空/读回无效响应达到这个次数 → 判定掉线重连。
+pub const COMM_FAIL_STREAK_LIMIT: u32 = 3;
 /// 通信心跳间隔（秒）。
 pub const DEVICE_HEARTBEAT_SECONDS: f64 = 2.0;
 /// 线程看护间隔（秒）。
@@ -299,14 +303,12 @@ pub fn serial_rw(dev: &Arc<Device>, data: &[u8], need_read: bool, size: usize) -
         // 计数 + 每 60 秒汇总一行，替代 20Hz 的 tx/rx 逐条打印。
         let n = adc_poll_count(dev.index);
         if n % 1200 == 0 {
-            log::throttled(
-                &format!("adc_poll_sum:{}", dev.index),
-                &format!(
-                    "{} 按键 ADC 轮询已累计 {n} 次（20Hz 常驻，逐条日志已合并为每 1200 次一行）",
-                    dev.rt().device_name
-                ),
-                3600.0,
-            );
+            // 这里已经是「每 1200 次（约 60 秒）一行」的汇总，直接落盘。
+            // 之前误用 throttled(3600s)：每 60 秒命中一次、随即被限流吞掉，实际一小时才有一行。
+            log::info(&format!(
+                "{} 按键 ADC 轮询已累计 {n} 次（20Hz 常驻，逐条日志已合并为每 1200 次一行）",
+                dev.rt().device_name
+            ));
         }
     }
 
@@ -348,16 +350,49 @@ pub fn serial_rw(dev: &Arc<Device>, data: &[u8], need_read: bool, size: usize) -
         // 与 `commands::response_ok` 同一判定：设备只回**最后一个子命令**的回显，
         // 拼接命令（XY+SIZE+[2,3,7]）的头两字节是 [2,0]，回显却是 [2,3]。
         dev.note_comm_ok();
-    } else if !recv.is_empty() {
-        log::throttled(
-            &format!("bad_response:{}", dev.index),
-            &format!(
-                "通信异常：命令 {data:02x?} 的响应无效 {recv:02x?}（设备可能已复位）"
-            ),
-            5.0,
-        );
+    } else {
+        if !recv.is_empty() {
+            log::throttled(
+                &format!("bad_response:{}", dev.index),
+                &format!(
+                    "通信异常：命令 {data:02x?} 的响应无效 {recv:02x?}（设备可能已复位）"
+                ),
+                5.0,
+            );
+        }
+        // 读空 / 读回无效也计入连续失败：链路已经不通时不会再有「复位横幅」，
+        // 以前空响应直接被忽略，线程就一直挂在已连接状态反复发帧，直到人工重连。
+        note_comm_read_failure(dev, data, &recv);
     }
     recv
+}
+
+/// 记录一次「读空 / 响应无效」并判断是否该主动掉线重连。
+///
+/// 只在已连接（`device_state == 1`）且不在烧录事务中时统计；握手阶段（state=0）与
+/// 连续成功通信（`note_comm_ok()`）都会把连续计数清零。
+pub fn note_comm_read_failure(dev: &Arc<Device>, data: &[u8], recv: &[u8]) {
+    let now = mono_secs();
+    let (n, grace_ok) = {
+        let mut rt = dev.rt();
+        if rt.device_state != 1 || rt.burn_busy {
+            return;
+        }
+        rt.comm_fail_count += 1;
+        rt.comm_fail_streak += 1;
+        (
+            rt.comm_fail_streak,
+            now - rt.connected_time >= 3.0,
+        )
+    };
+    if n >= COMM_FAIL_STREAK_LIMIT && grace_ok {
+        let name = dev.name();
+        log::info(&format!(
+            "{name} 串口连续 {n} 次无有效响应（命令 {data:02x?}，最后响应 {recv:02x?}），判定掉线并重连"
+        ));
+        dev.set_device_state(0);
+        dev.sleep_wake();
+    }
 }
 
 /// 一条命令的便捷封装：写并读回前 `size` 字节。
@@ -430,14 +465,40 @@ pub fn note_picture_ok(dev: &Device) {
 }
 
 /// `_mark_frame_sent`：按写错误序号判断这次到底有没有写出去。
-pub fn mark_frame_sent(dev: &Device, err_seq_before: u64) {
+///
+/// 除了统计，还负责「连续写入失败 → 主动掉线重连」：USB 适配器被系统挂起/重新枚举后，
+/// 端口句柄可能还在但每次写都失败，画面就永远停住；连续 4 次（两次整帧重发都失败）
+/// 即判掉线，交给扫描线程重连。
+pub fn mark_frame_sent(dev: &Arc<Device>, err_seq_before: u64) {
     let now = mono_secs();
-    let mut rt = dev.rt();
-    if rt.write_error_seq == err_seq_before {
-        rt.last_frame_ok_time = now;
-    } else {
-        rt.frame_fail_count += 1;
-        rt.last_frame_fail_time = now;
+    let (offline, n) = {
+        let mut rt = dev.rt();
+        if rt.write_error_seq == err_seq_before {
+            rt.last_frame_ok_time = now;
+            rt.frame_fail_streak = 0;
+            (false, 0)
+        } else {
+            rt.frame_fail_count += 1;
+            rt.last_frame_fail_time = now;
+            if rt.device_state != 1 || rt.burn_busy {
+                (false, 0)
+            } else {
+                rt.frame_fail_streak += 1;
+                let n = rt.frame_fail_streak;
+                (
+                    n >= FRAME_FAIL_STREAK_LIMIT && now - rt.connected_time >= 3.0,
+                    n,
+                )
+            }
+        }
+    };
+    if offline {
+        let name = dev.name();
+        log::info(&format!(
+            "{name} 整帧发送连续 {n} 次写入失败，判定掉线并重连"
+        ));
+        dev.set_device_state(0);
+        dev.sleep_wake();
     }
 }
 
