@@ -255,7 +255,13 @@ pub fn read_config_file(path: &Path) -> Option<Config> {
         }
     }
     match serde_json::from_value::<Config>(v) {
-        Ok(c) => Some(c),
+        Ok(mut c) => {
+            // 读入即规范化：旧配置没有 page_set_schema，默认反序列化为 0，
+            // 必须在加载路径里执行一次迁移（旧 28/29 → 新 34/39、旧竖屏开关、
+            // lcd_change 2..7 归一到 0/1），否则运行时会拿到未迁移的旧页号。
+            c.sanitize();
+            Some(c)
+        }
         Err(e) => {
             log::warn(&format!("配置字段类型不符，已忽略该项：{}（{}）", e, path.display()));
             // 严格反序列化失败时退回默认，避免部分字段是垃圾值。
@@ -410,8 +416,8 @@ pub fn switch_to_device(serial: &str, port: &str) -> PathBuf {
         return path;
     }
 
-    let mut cfg = match read_config_file(&path) {
-        Some(c) => c,
+    let (mut cfg, loaded_existing) = match read_config_file(&path) {
+        Some(c) => (c, true),
         None => {
             // 首次连接：以当前活动配置为模板，保证新屏继承用户已经调好的设置。
             let mut template = g.active.clone();
@@ -419,11 +425,18 @@ pub fn switch_to_device(serial: &str, port: &str) -> PathBuf {
             if let Err(e) = write_config_atomic(&path, &template) {
                 log::warn(&format!("创建设备配置失败：{}", e));
             }
-            template
+            (template, false)
         }
     };
     if let Some(m) = &main_service {
         copy_service_fields(&mut cfg, m);
+    }
+    if loaded_existing {
+        // read_config_file 已做 sanitize() 迁移；在首次连接时把迁移结果写回磁盘，
+        // 避免每次启动都重新迁移，也防止旧页号在内存与文件之间不一致。
+        if let Err(e) = write_config_atomic(&path, &cfg) {
+            log::warn(&format!("写回迁移后的配置失败：{}", e));
+        }
     }
     g.cache.insert(path.clone(), cfg.clone());
     g.active = cfg;
@@ -524,6 +537,51 @@ mod tests {
         let p = d.join("bad.json");
         std::fs::write(&p, "{ this is not json").unwrap();
         assert!(read_config_file(&p).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn read_config_file_applies_legacy_page_migration() {
+        // 真实老设备配置没有 page_set_schema：读入路径必须立刻迁移并归一新方向值，
+        // 不能只在测试里手工 sanitize()（旧 28/29 已分别改义为「动图（竖屏）」「时间（竖屏）」）。
+        let d = tmp_dir("legacy_page");
+        let p = d.join("old.json");
+        std::fs::write(
+            &p,
+            r#"{"state_machine":28,"lcd_change":4,"portrait_layout":0,"portrait_flip":1}"#,
+        )
+        .unwrap();
+        let cfg = read_config_file(&p).expect("应能读回");
+        assert_eq!(cfg.state_machine, crate::config::NETSPEED_PORTRAIT_PAGE_ID);
+        assert_eq!(cfg.page_set_schema, 2);
+        assert_eq!(cfg.lcd_change, 0);
+        assert_eq!(cfg.portrait_layout, 0);
+        assert_eq!(cfg.portrait_flip, 1);
+
+        let p2 = d.join("old29.json");
+        std::fs::write(
+            &p2,
+            r#"{"state_machine":29,"lcd_change":7,"portrait_layout":0}"#,
+        )
+        .unwrap();
+        let cfg = read_config_file(&p2).expect("应能读回");
+        assert_eq!(cfg.state_machine, crate::config::DISKIO_PORTRAIT_PAGE_ID);
+        assert_eq!(cfg.page_set_schema, 2);
+        assert_eq!(cfg.lcd_change, 1);
+
+        let p3 = d.join("old_layout.json");
+        std::fs::write(
+            &p3,
+            r#"{"state_machine":0,"portrait_layout":1,"lcd_change":2}"#,
+        )
+        .unwrap();
+        let cfg = read_config_file(&p3).expect("应能读回");
+        assert_eq!(
+            cfg.state_machine,
+            crate::config::portrait_page_id(0).expect("横屏 0 应有对应竖屏页")
+        );
+        assert_eq!(cfg.portrait_layout, 0);
+        assert_eq!(cfg.lcd_change, 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 

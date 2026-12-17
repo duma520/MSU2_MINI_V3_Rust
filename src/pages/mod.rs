@@ -3,14 +3,16 @@
 //! 分派顺序**不能变**（历史上按这个顺序修过多次串台 bug）：
 //! 屏号提示 → 投屏覆盖 → 页面本身。
 //!
+//! 横屏一套页面（ID 0..=27）与竖屏一套页面（ID 28..=55，一一对应）独立存在、
+//! 各自有页面名后缀，不再共用一个「竖屏布局」全局开关。
+//!
 //! 每轮渲染前只做「本屏自己的」方向检查：
 //! - 页面号、方向码、竖屏翻转全部取自本屏 `rt.config`，不写共享配置
 //!   （共享配置写操作会让一屏的翻页/切方向串到另一屏）；
 //! - 仅当「配置目标 ≠ 已生效方向」或明确 `force_lcd_reset` 时才发 `lcd_state()`；
-//!   不再定时无条件重发方向码（固件收到重复的同一方向码时画面会翻转 180°，
-//!   曾经是「竖屏页面隔十几秒自动变反」的根因）；
-//! - 竖屏专页的固件方向码归一到 `0..=3`（该范围内竖版图可以正立），
-//!   回到横屏页时再按配置的原始方向码（含 4..7）恢复。
+//! - 方向只有 0=正向 / 1=反向 180° 两态：横屏页用 `lcd_change`（0/1）；
+//!   竖屏页改用 `portrait_flip` 翻转 180°（电脑侧竖屏画布目标方向恒为 0，
+//!   由预旋转处理安装方向；只有 Flash 里的动图/相册用固件码 4/5 抵消 90° 安装）。
 
 pub mod cache;
 pub mod device_portrait;
@@ -35,22 +37,47 @@ pub fn all_page_ids() -> Vec<i32> {
     config::PAGE_ID_CN.iter().map(|(id, _)| *id).collect()
 }
 
-/// 下一页。
-pub fn next_page_id(cur: i32) -> i32 {
-    let ids = all_page_ids();
-    match ids.iter().position(|&x| x == cur) {
-        Some(i) => ids[(i + 1) % ids.len()],
-        None => ids[0],
+/// 横屏一套页面 ID（0..=27，名称带「（横屏）」）。
+pub fn landscape_page_ids() -> Vec<i32> {
+    all_page_ids()
+        .into_iter()
+        .filter(|id| !config::is_portrait_page_id(*id))
+        .collect()
+}
+
+/// 竖屏一套页面 ID（28..=55，名称带「（竖屏）」）。
+pub fn portrait_page_ids() -> Vec<i32> {
+    all_page_ids()
+        .into_iter()
+        .filter(|id| config::is_portrait_page_id(*id))
+        .collect()
+}
+
+/// 翻页只在当前页面所属的那一套里循环：横屏页不会翻到竖屏页，反之亦然。
+fn page_set_ids(cur: i32) -> Vec<i32> {
+    if config::is_portrait_page_id(cur) {
+        portrait_page_ids()
+    } else {
+        landscape_page_ids()
     }
 }
 
-/// 上一页。
+/// 下一页（留在当前横/竖页面套内）。
+pub fn next_page_id(cur: i32) -> i32 {
+    let ids = page_set_ids(cur);
+    match ids.iter().position(|&x| x == cur) {
+        Some(i) => ids[(i + 1) % ids.len()],
+        None => all_page_ids()[0],
+    }
+}
+
+/// 上一页（留在当前横/竖页面套内）。
 pub fn prev_page_id(cur: i32) -> i32 {
-    let ids = all_page_ids();
+    let ids = page_set_ids(cur);
     match ids.iter().position(|&x| x == cur) {
         Some(0) => ids[ids.len() - 1],
         Some(i) => ids[i - 1],
-        None => ids[0],
+        None => all_page_ids()[0],
     }
 }
 
@@ -86,26 +113,22 @@ where
 pub fn render_current(dev: &Arc<Device>) -> Result<(), String> {
     // ① 本屏页面号（每屏独立，不改共享 store）
     let page = dev.rt().state_machine;
+    let base = config::base_page_id(page);
+    let portrait = config::is_portrait_page_id(page);
 
-    // ② 方向检查：目标取自本屏配置；竖屏专页用固件码 0..=3（norm），
-    //    进入竖屏页时若配置是 4..7 只归一这一次，离开后自动恢复原始码。
+    // ② 方向检查（只有正向/反向 180° 两态）：
+    //    - 横屏页：固件码 = lcd_change（0/1）；
+    //    - 竖屏画布/专用页：固件码恒为 0，180° 翻转由 send_portrait 的预旋转处理；
+    //    - 竖屏动图/相册（Flash 整帧）：固件码 4/5，用 portrait_flip 切换正反。
     let target = {
         let rt = dev.rt();
-        let want = rt
-            .config
-            .lcd_change
-            .rem_euclid(config::LCD_STATE_MESSAGE_CN.len() as i32);
-        // 竖屏开关打开时，会被重排/重绘成竖屏布局的页面按竖屏口归一方向码（0~3）；
-        // 整帧像素在设备 Flash 里的 GIF/相册无法重排，改用固件旋转方向抵消安装角度。
-        let pl = rt.config.portrait_layout != 0;
-        if pl && portrait_layout::firmware_vertical_page(rt.state_machine) {
+        if portrait && portrait_layout::firmware_vertical_page(base) {
             portrait_layout::firmware_vertical_direction(rt.config.portrait_flip != 0)
-        } else if portrait_pages::is_portrait_page(rt.state_machine)
-            || (pl && portrait_layout::page_supported(rt.state_machine))
-        {
-            want.rem_euclid(4)
+        } else if portrait {
+            0
         } else {
-            want
+            // 配置只允许 0/1（sanitize 已归一）；这里再兜底取模，绝不发出 2..7。
+            rt.config.lcd_change.rem_euclid(2)
         }
     };
     let need_reset = {
@@ -142,64 +165,65 @@ pub fn render_current(dev: &Arc<Device>) -> Result<(), String> {
         return Ok(());
     }
 
-    // ⑤ 分派
-    // 竖屏开关打开时：网络流量 / 磁盘读写直接复用现成专用竖屏版（构图更合理）。
-    {
-        let pl = dev.rt().config.portrait_layout != 0;
-        if pl && page == config::NETSPEED_PAGE_ID {
-            return portrait_pages::show_netspeed_portrait(dev);
-        }
-        if pl && page == config::DISKIO_PAGE_ID {
-            return portrait_pages::show_diskio_portrait(dev);
-        }
+    // ⑤ 分派：按基础页 ID 路由，是否竖屏由页面 ID 所属的那一套决定。
+    //    竖屏的网络流量 / 磁盘读写走专用竖屏布局（构图更合理）；
+    //    其余竖屏页由 page_supported 页的竖屏渲染分支/自适应重排处理。
+    if portrait && base == config::NETSPEED_PAGE_ID {
+        return portrait_pages::show_netspeed_portrait(dev);
     }
-    match page {
+    if portrait && base == config::DISKIO_PAGE_ID {
+        return portrait_pages::show_diskio_portrait(dev);
+    }
+    let suffix = if portrait { "p" } else { "l" };
+    match base {
         config::PCTIME_PAGE_ID => {
-            if portrait_layout::active_for(dev, page) {
+            if portrait {
                 device_portrait::show_pc_time_portrait(dev)
             } else {
                 device_pages::show_pc_time(dev)
             }
         }
-        config::PHOTO_PAGE_ID => static_loop(dev, "photo", device_pages::show_photo),
+        config::PHOTO_PAGE_ID => {
+            static_loop(dev, &format!("photo:{suffix}"), device_pages::show_photo)
+        }
         // GIF / 相册：内容像素在设备 Flash 里读不到，竖屏时仅把整幅画面按固件方向
         // 旋转到竖向铺满 160×80 的竖屏口（方向目标见上方 `target` 的计算）。
         config::SCREEN_PAGE_ID | config::CAMERA_VIDEO_ID => {
-            if portrait_layout::active_for(dev, page) {
+            if portrait {
                 device_portrait::show_screen_portrait(dev)
             } else {
                 device_pages::show_screen(dev)
             }
         }
         config::STATE_PAGE_ID => {
-            if portrait_layout::active_for(dev, page) {
+            if portrait {
                 device_portrait::show_pc_state_portrait(dev)
             } else {
                 device_pages::show_pc_state(dev)
             }
         }
         config::NETSPEED_PAGE_ID => graph_pages::show_netspeed(dev),
-        config::NETSPEED_PORTRAIT_PAGE_ID => portrait_pages::show_netspeed_portrait(dev),
         config::CUSTOM1_PAGE_ID => graph_pages::show_custom_two_rows(dev),
         config::CUSTOM2_PAGE_ID => graph_pages::show_full_custom(dev),
-        config::ABOUT_PAGE_ID => static_loop(dev, "about", text_pages::show_about),
+        config::ABOUT_PAGE_ID => {
+            static_loop(dev, &format!("about:{suffix}"), text_pages::show_about)
+        }
         config::MARQUEE_PAGE_ID => text_pages::show_marquee(dev),
         config::DISKIO_PAGE_ID => graph_pages::show_diskio(dev),
-        config::DISKIO_PORTRAIT_PAGE_ID => portrait_pages::show_diskio_portrait(dev),
         config::PING_PAGE_ID => text_pages::show_ping(dev),
         config::PROC_PAGE_ID => text_pages::show_proc(dev),
         config::TIMER_PAGE_ID => text_pages::show_timer(dev),
         config::MEMO_PAGE_ID => {
-            let fp = text_pages::memo_fingerprint(dev);
+            let fp = format!("{}:{suffix}", text_pages::memo_fingerprint(dev));
             static_loop(dev, &fp, text_pages::show_memo)
         }
         config::TODO_PAGE_ID => {
-            let fp = text_pages::todo_fingerprint(dev);
+            let fp = format!("{}:{suffix}", text_pages::todo_fingerprint(dev));
             static_loop(dev, &fp, text_pages::show_todo)
         }
         config::WORLDCLOCK_PAGE_ID => text_pages::show_worldclock(dev),
         config::LUNAR_PAGE_ID => {
-            let fp = format!("lunar{}", crate::util::time_fmt::now_date());
+            let fp = format!("lunar{}:{suffix}", crate::util::time_fmt::now_date());
             static_loop(dev, &fp, text_pages::show_lunar)
         }
         config::GAUGE_PAGE_ID => gauge_pages::show_gauge(dev),
@@ -238,7 +262,7 @@ pub fn first_frame(dev: &Arc<Device>, w: u32, h: u32) -> bool {
 
 /// 把画布发到屏幕（自动加窗口命令，一次写出）。
 pub fn send_canvas(dev: &Arc<Device>, canvas: &crate::render::Canvas) -> Result<(), String> {
-    // 竖屏开关打开且当前页属于可重排画布页：横屏画布 → 竖屏重排 → 预旋转发送。
+    // 当前页是竖屏一套且该基础页支持电脑侧重排：横屏画布 → 竖屏重排 → 预旋转发送。
     {
         let page = dev.rt().state_machine;
         if portrait_layout::active_for(dev, page)
@@ -372,8 +396,13 @@ mod tests {
     fn page_cycle_wraps() {
         let first = all_page_ids()[0];
         let last = *all_page_ids().last().unwrap();
-        assert_eq!(prev_page_id(first), last);
-        assert_eq!(next_page_id(last), first);
+        // 横屏一套：0..=27；竖屏一套：28..=55；各自循环，互不串套。
+        assert_eq!(first, 0);
+        assert_eq!(last, 55);
+        assert_eq!(prev_page_id(0), 27);
+        assert_eq!(next_page_id(27), 0);
+        assert_eq!(prev_page_id(28), 55);
+        assert_eq!(next_page_id(55), 28);
     }
 
     #[test]
@@ -381,6 +410,9 @@ mod tests {
         let ids = all_page_ids();
         assert_eq!(next_page_id(ids[0]), ids[1]);
         assert_eq!(prev_page_id(ids[2]), ids[1]);
+        assert_eq!(next_page_id(28), 29);
+        assert_eq!(prev_page_id(30), 29);
+        assert_eq!(next_page_id(37), 38);
     }
 
     #[test]
@@ -392,11 +424,13 @@ mod tests {
     #[test]
     fn all_ids_are_unique_and_ascending() {
         let ids = all_page_ids();
-        assert_eq!(ids.len(), 30);
+        assert_eq!(ids.len(), 56);
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         assert_eq!(ids, sorted);
         sorted.dedup();
-        assert_eq!(sorted.len(), 30);
+        assert_eq!(sorted.len(), 56);
+        assert_eq!(ids[0], 0);
+        assert_eq!(ids[55], 55);
     }
 }

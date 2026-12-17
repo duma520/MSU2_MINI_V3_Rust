@@ -34,7 +34,6 @@ fn sample_config() -> Config {
     c.text_color_r = 235;
     c.text_color_g = 240;
     c.text_color_b = 248;
-    c.portrait_layout = 1;
     c.portrait_flip = 0;
     c.lcd_change = 0;
     c.power_mode = 0;
@@ -111,7 +110,6 @@ fn sample_wave(pp: &mut crate::render::pages_render::PlotPair, base: f64, amp: f
 
 fn fake_device(page_id: i32, cfg: &Config) -> Arc<Device> {
     let mut c = cfg.clone();
-    c.portrait_layout = 1;
     c.portrait_flip = 0;
     c.lcd_change = 0;
     c.state_machine = page_id;
@@ -129,7 +127,7 @@ fn fake_device(page_id: i32, cfg: &Config) -> Arc<Device> {
         if pl::firmware_vertical_page(page_id) {
             rt.lcd_change_now = pl::firmware_vertical_direction(false);
         }
-        match page_id {
+        match config::base_page_id(page_id) {
             config::SCREEN_PAGE_ID => {
                 // 采集线程在竖屏模式下直接给出 80×160 逻辑画布；这里预置同尺寸样例。
                 rt.pending_portrait = Some(super::device_portrait::sample_screen_frame());
@@ -187,10 +185,11 @@ fn fake_device(page_id: i32, cfg: &Config) -> Arc<Device> {
 /// 渲染一页并取回竖屏逻辑画布。返回 `(画布, 备注)`；失败时画布为 None。
 fn render_one(page_id: i32, cfg: &Config) -> (Option<Canvas>, String) {
     // Flash 整帧（GIF/相册）像素在设备里，电脑侧无法读取/重排：给合成示意画布。
-    if page_id == config::GIF_PAGE_ID {
+    let base = config::base_page_id(page_id);
+    if base == config::GIF_PAGE_ID {
         return (Some(super::device_portrait::sample_gif_frame()), String::new());
     }
-    if page_id == config::PHOTO_PAGE_ID {
+    if base == config::PHOTO_PAGE_ID {
         return (Some(super::device_portrait::sample_photo_frame()), String::new());
     }
     let dev = fake_device(page_id, cfg);
@@ -239,7 +238,7 @@ fn ink_ratio(c: &Canvas) -> f64 {
     lit as f64 / (c.width as f64 * c.height as f64)
 }
 
-/// 生成真实页面竖屏效果图。
+/// 生成真实竖屏页面效果图（横竖两套页面中的竖屏这一套，ID 28..=55）。
 ///
 /// * `include_network = false` 只渲染离线可得的页面（不触发外部网络请求）；
 /// * `true` 时额外尝试天气/行情/热搜/电池/DeepSeek/音乐/指令等取数页
@@ -252,36 +251,36 @@ pub fn write_real_gallery(dir: &Path, include_network: bool) -> std::io::Result<
     let cfg = sample_config();
 
     let offline: Vec<(&str, i32, &str)> = vec![
-        ("设备时钟·竖屏", config::PCTIME_PAGE_ID, "电脑侧 80×160 竖屏大字时钟（显示本机当前时间）"),
-        ("设备状态·竖屏", config::STATE_PAGE_ID, "CPU/内存/磁盘/电池四行进度条（本机真实读数）"),
-        ("屏幕镜像·竖屏", config::SCREEN_PAGE_ID, "采集线程把源位图直接适配成 80×160；此处为合成桌面示例画布（不截取真实桌面）"),
-        ("相机视频·竖屏", config::CAMERA_VIDEO_ID, "采集线程把摄像头帧直接适配成 80×160；此处为合成相机示例画布（不打开摄像头）"),
-        ("动图·竖屏（Flash 示意）", config::GIF_PAGE_ID, "设备 Flash 整帧像素读不到：合成示意画布；真机由固件整幅旋转到竖向铺满"),
-        ("相册·竖屏（Flash 示意）", config::PHOTO_PAGE_ID, "同上：合成示意画布，非设备 Flash 真实图片"),
-        ("关于", config::ABOUT_PAGE_ID, "真实 about_lines 文本"),
-        ("跑马灯", config::MARQUEE_PAGE_ID, "竖屏专用：完整文字折行，纵向滚动首屏"),
-        ("网络延迟", config::PING_PAGE_ID, "示例延迟文本（真实页读取 rt.ping_result）"),
-        ("进程列表", config::PROC_PAGE_ID, "本机真实进程列表"),
-        ("计时器", config::TIMER_PAGE_ID, "25 分钟起始状态"),
-        ("纪念日", config::MEMO_PAGE_ID, "3 条示例纪念日（名称|MM-DD）"),
-        ("待办", config::TODO_PAGE_ID, "4 条示例待办"),
-        ("世界时钟", config::WORLDCLOCK_PAGE_ID, "默认四个时区"),
-        ("农历", config::LUNAR_PAGE_ID, "当前日期真实农历"),
-        ("仪表盘", config::GAUGE_PAGE_ID, "本机真实传感器与系统读数"),
-        ("硬件详情", config::HWDETAIL_PAGE_ID, "本机真实传感器读数"),
-        ("自定义两项图表", config::CUSTOM1_PAGE_ID, "本机前两个有读数传感器 + 48 点示例历史柱状图"),
-        ("自定义多项", config::CUSTOM2_PAGE_ID, "MiniMark 模板渲染"),
-        ("网络流量·专用竖屏", config::NETSPEED_PAGE_ID, "竖屏开关下走 portrait_pages 专用竖屏版，示例曲线"),
-        ("磁盘读写·专用竖屏", config::DISKIO_PAGE_ID, "竖屏开关下走 portrait_pages 专用竖屏版，示例曲线"),
+        ("时间（竖屏）", 29, "电脑侧 80×160 竖屏大字时钟（显示本机当前时间）"),
+        ("电脑状态（竖屏）", 33, "CPU/内存/磁盘/电池四行进度条（本机真实读数）"),
+        ("屏幕镜像（竖屏）", 31, "采集线程把源位图直接适配成 80×160；此处为合成桌面示例画布（不截取真实桌面）"),
+        ("相机视频（竖屏）", 32, "采集线程把摄像头帧直接适配成 80×160；此处为合成相机示例画布（不打开摄像头）"),
+        ("动图（竖屏）（Flash 示意）", 28, "设备 Flash 整帧像素读不到：合成示意画布；真机由固件整幅旋转到竖向铺满"),
+        ("单个相册图片（竖屏）（Flash 示意）", 30, "同上：合成示意画布，非设备 Flash 真实图片"),
+        ("关于（竖屏）", 37, "真实 about_lines 文本"),
+        ("滚动文字（竖屏）", 38, "竖屏版：完整文字折行，纵向滚动首屏"),
+        ("网络延迟测试（竖屏）", 40, "示例延迟文本（真实页读取 rt.ping_result）"),
+        ("进程监控（竖屏）", 41, "本机真实进程列表"),
+        ("番茄钟计时（竖屏）", 42, "25 分钟起始状态"),
+        ("纪念日（竖屏）", 43, "3 条示例纪念日（名称|MM-DD）"),
+        ("待办事项（竖屏）", 44, "4 条示例待办"),
+        ("世界时钟（竖屏）", 45, "默认四个时区"),
+        ("农历日期（竖屏）", 46, "当前日期真实农历"),
+        ("仪表盘（竖屏）", 47, "本机真实传感器与系统读数"),
+        ("硬件详细信息（竖屏）", 48, "本机真实传感器读数"),
+        ("自定义两项图表（竖屏）", 35, "本机前两个有读数传感器 + 48 点示例历史柱状图"),
+        ("自定义多项数值（竖屏）", 36, "MiniMark 模板渲染"),
+        ("网络流量监控（竖屏）", config::NETSPEED_PORTRAIT_PAGE_ID, "竖屏页面 34 走 portrait_pages 专用竖屏布局，示例曲线"),
+        ("磁盘读写（竖屏）", config::DISKIO_PORTRAIT_PAGE_ID, "竖屏页面 39 走 portrait_pages 专用竖屏布局，示例曲线"),
     ];
     let network: Vec<(&str, i32, &str)> = vec![
-        ("天气", config::WEATHER_PAGE_ID, "wttr.in 实时取数或缓存/错误回落"),
-        ("加密货币", config::CRYPTO_PAGE_ID, "Gate.io 行情或错误回落"),
-        ("热搜", config::HOTSEARCH_PAGE_ID, "热搜取数或缓存/错误回落"),
-        ("电池", config::BATTERY_PAGE_ID, "电池状态（台式机可能显示无电池）"),
-        ("DeepSeek 余额", config::DEEPSEEK_PAGE_ID, "余额取数或未配置提示"),
-        ("音乐", config::MUSIC_PAGE_ID, "正在播放信息或未播放提示"),
-        ("指令说明", config::API_PAGE_ID, "API 指令帮助文本"),
+        ("天气（竖屏）", 49, "wttr.in 实时取数或缓存/错误回落"),
+        ("加密货币行情（竖屏）", 50, "Gate.io 行情或错误回落"),
+        ("热搜榜（竖屏）", 51, "热搜取数或缓存/错误回落"),
+        ("电池状态（竖屏）", 52, "电池状态（台式机可能显示无电池）"),
+        ("DeepSeek 余额（竖屏）", 55, "余额取数或未配置提示"),
+        ("音乐播放信息（竖屏）", 53, "正在播放信息或未播放提示"),
+        ("API 投屏（竖屏）", 54, "API 指令帮助文本"),
     ];
     let mut plan: Vec<(&str, i32, &str)> = offline;
     if include_network {
@@ -341,10 +340,10 @@ pub fn write_real_gallery(dir: &Path, include_network: bool) -> std::io::Result<
 
     // 带标题的本地浏览页（离线 HTML，图片相对引用）。
     let mut html = String::new();
-    html.push_str("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>MSU2 MINI 真实页面竖屏效果</title><style>");
-    html.push_str("body{background:#18181c;color:#e8e8ea;font-family:'Microsoft YaHei','HarmonyOS Sans',sans-serif;margin:24px}h1{font-size:20px}small{color:#9aa0a6}.grid{display:flex;flex-wrap:wrap;gap:18px;margin-top:16px}.card{background:#222228;border:1px solid #33343c;border-radius:8px;padding:10px;width:336px}.card img{width:320px;height:640px;image-rendering:pixelated;display:block}.cap{font-size:14px;margin-top:8px}.note{font-size:12px;color:#9aa0a6;margin-top:4px}</style></head><body>");
+    html.push_str("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>MSU2 MINI 真实竖屏页面效果</title><style>");
+    html.push_str("body{background:#18181c;color:#e8e8ea;font-family:'HarmonyOS Sans','Alibaba PuHuiTi','Noto Sans SC',sans-serif;margin:24px}h1{font-size:20px}small{color:#9aa0a6}.grid{display:flex;flex-wrap:wrap;gap:18px;margin-top:16px}.card{background:#222228;border:1px solid #33343c;border-radius:8px;padding:10px;width:336px}.card img{width:320px;height:640px;image-rendering:pixelated;display:block}.cap{font-size:14px;margin-top:8px}.note{font-size:12px;color:#9aa0a6;margin-top:4px}</style></head><body>");
     html.push_str(&format!(
-        "<h1>MSU2 MINI v{} · 竖屏布局效果（共 {} 页）</h1><small>4× 最近邻放大，逻辑像素 80×160。除 GIF/相册/屏幕镜像/相机的合成示意画布外，均由真实页面渲染入口输出，示例数据仅用于展示布局。生成于 {}</small><div class=\"grid\">",
+        "<h1>MSU2 MINI v{} · 竖屏页面效果（共 {} 页）</h1><small>4× 最近邻放大，逻辑像素 80×160。本页展示横竖两套页面中的竖屏一套（ID 28..55）。除 GIF/相册/屏幕镜像/相机的合成示意画布外，均由真实页面渲染入口输出，示例数据仅用于展示布局。生成于 {}</small><div class=\"grid\">",
         config::PROGRAM_VERSION,
         entries.len(),
         crate::util::time_fmt::now_date()

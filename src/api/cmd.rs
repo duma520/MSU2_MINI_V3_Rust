@@ -75,6 +75,22 @@ pub fn parse_page_id(v: &Value) -> Option<i32> {
             return Some(*id);
         }
     }
+    // 兼容旧版 API/脚本里的不带后缀页面名：横屏页名去掉「（横屏）」/「 (Landscape)」
+    // 后按别名匹配；新名称始终优先（前面两轮已精确匹配）。
+    for (id, name) in config::PAGE_ID_CN.iter() {
+        if let Some(legacy) = name.strip_suffix("（横屏）") {
+            if legacy == s {
+                return Some(*id);
+            }
+        }
+    }
+    for (id, name) in config::PAGE_ID_EN.iter() {
+        if let Some(legacy) = name.strip_suffix(" (Landscape)") {
+            if legacy.eq_ignore_ascii_case(&s) {
+                return Some(*id);
+            }
+        }
+    }
     None
 }
 
@@ -89,6 +105,12 @@ pub fn set_page(dev: &Arc<Device>, page: i32) {
         let mut rt = dev.rt();
         rt.config.state_machine = page;
         rt.state_change = 1;
+        rt.static_fp = None;
+    }
+    // 横屏/竖屏的屏幕镜像、相机页（3/4 与 31/32）切换时清掉过期采集帧。
+    let base = config::base_page_id(page);
+    if base == config::SCREEN_PAGE_ID || base == config::CAMERA_VIDEO_ID {
+        dev.clear_screenshot_queues();
     }
     dev.persist_config();
     dev.sleep_wake();
@@ -169,36 +191,45 @@ pub fn get_devices() -> Resp {
 /// `/api/status`
 pub fn get_status() -> Resp {
     let dev = current_or_first();
-    let (device_name, connected, page, direction, portrait, portrait_flip) = match &dev {
+    let (device_name, connected, page, page_id, direction, portrait, portrait_flip) = match &dev {
         Some(d) => {
             let rt = d.rt();
+            let portrait = crate::pages::portrait_layout::page_vertical(rt.state_machine);
+            // 竖屏页的 180° 翻转记在 portrait_flip；横屏页记在 lcd_change。
+            let direction = if portrait {
+                rt.config.portrait_flip
+            } else {
+                rt.config.lcd_change
+            };
             (
                 rt.device_name.clone(),
                 rt.device_state == 1,
                 page_name_of(rt.state_machine),
-                rt.config.lcd_change,
-                crate::pages::portrait_layout::page_vertical(
-                    rt.state_machine,
-                    rt.config.portrait_layout,
-                ),
+                rt.state_machine,
+                direction,
+                portrait,
                 rt.config.portrait_flip,
             )
         }
-        None => (String::new(), false, String::new(), 0, false, 0),
+        None => (String::new(), false, String::new(), -1, 0, false, 0),
     };
     let mut devices = Vec::new();
     for d in table().sorted() {
         let rt = d.rt();
+        let portrait = crate::pages::portrait_layout::page_vertical(rt.state_machine);
+        let direction = if portrait {
+            rt.config.portrait_flip
+        } else {
+            rt.config.lcd_change
+        };
         devices.push(json!({
             "name": rt.device_name,
             "index": d.index,
             "connected": rt.device_state == 1,
             "page": page_name_of(rt.state_machine),
-            "direction": rt.config.lcd_change,
-            "portrait": crate::pages::portrait_layout::page_vertical(
-                rt.state_machine,
-                rt.config.portrait_layout,
-            ),
+            "page_id": rt.state_machine,
+            "direction": direction,
+            "portrait": portrait,
             "portrait_flip": rt.config.portrait_flip,
         }));
     }
@@ -207,6 +238,7 @@ pub fn get_status() -> Resp {
         "device": device_name,
         "connected": connected,
         "page": page,
+        "page_id": page_id,
         "direction": direction,
         "portrait": portrait,
         "portrait_flip": portrait_flip,
@@ -551,41 +583,49 @@ pub fn apply_orientation(data: &Map<String, Value>, dev: Option<&Arc<Device>>) -
         crate::device::keypoll::lcd_change(&d);
     } else {
         let n = match dir {
-            Some(Value::Number(n)) => n.as_i64().unwrap_or(0) as i32,
-            Some(Value::String(s)) => s.parse::<i32>().unwrap_or(-1),
-            _ => -1,
+            Some(Value::Number(n)) => match n.as_i64() {
+                Some(v) => v as i32,
+                None => return err("direction 需为 0 或 1（正向/反向 180°），或 next"),
+            },
+            Some(Value::String(s)) => match s.parse::<i32>() {
+                Ok(v) => v,
+                Err(_) => return err("direction 需为 0 或 1（正向/反向 180°），或 next"),
+            },
+            _ => return err("需要 direction 字段（0 或 1，或 next）"),
         };
-        if n < 0 {
-            return err("direction 需为 0~7 或 next");
+        if n != 0 && n != 1 {
+            return err("direction 仅支持 0（正向）或 1（反向 180°），或 next");
         }
-        let n = n.rem_euclid(crate::config::LCD_STATE_MESSAGE_CN.len() as i32);
+        let portrait = crate::pages::portrait_layout::page_vertical(d.rt().state_machine);
         {
             let mut rt = d.rt();
-            rt.config.lcd_change = n;
-            // 显式指定固件方向码时竖屏翻转归零，避免两个朝向变量互相打架
-            rt.config.portrait_flip = 0;
-            rt.force_lcd_reset = true;
+            if portrait {
+                // 竖屏页：0=正向，1=预旋转翻转 180°；与按键「切换方向」同一条语义。
+                rt.config.portrait_flip = n;
+            } else {
+                rt.config.lcd_change = n;
+                rt.force_lcd_reset = true;
+            }
             rt.state_change = 1;
             rt.static_fp = None;
         }
         d.persist_config();
         d.sleep_wake();
     }
-    let (idx, flip) = {
+    let (idx, flip, portrait) = {
         let rt = d.rt();
-        (rt.config.lcd_change, rt.config.portrait_flip)
+        let portrait = crate::pages::portrait_layout::page_vertical(rt.state_machine);
+        let idx = if portrait {
+            rt.config.portrait_flip
+        } else {
+            rt.config.lcd_change
+        };
+        (idx, rt.config.portrait_flip, portrait)
     };
     let name = crate::config::LCD_STATE_MESSAGE_CN
         .get(idx as usize)
         .copied()
         .unwrap_or("正常");
-    let portrait = {
-        let rt = d.rt();
-        crate::pages::portrait_layout::page_vertical(
-            rt.state_machine,
-            rt.config.portrait_layout,
-        )
-    };
     json!({"ok": true, "direction": idx, "direction_name": name, "portrait": portrait, "portrait_flip": flip})
 }
 
@@ -827,8 +867,18 @@ mod tests {
     fn parse_page_id_accepts_number_name_and_english() {
         assert_eq!(parse_page_id(&json!(26)), Some(26));
         assert_eq!(parse_page_id(&json!("26")), Some(26));
+        // 新名称精确匹配（页面名带横/竖屏后缀）。
+        assert_eq!(parse_page_id(&json!("API 投屏（横屏）")), Some(26));
+        assert_eq!(parse_page_id(&json!("API 投屏（竖屏）")), Some(54));
+        assert_eq!(parse_page_id(&json!("API Cast (Landscape)")), Some(26));
+        assert_eq!(parse_page_id(&json!("API Cast (Portrait)")), Some(54));
+        assert_eq!(parse_page_id(&json!("API 投屏（竖屏）")), Some(54));
+        // 旧脚本不带后缀的中/英文名仍落到横屏页，不破坏旧 API 调用。
         assert_eq!(parse_page_id(&json!("API 投屏")), Some(26));
         assert_eq!(parse_page_id(&json!("API Cast")), Some(26));
+        // 竖屏 ID 数字与名称一一对应。
+        assert_eq!(parse_page_id(&json!(28)), Some(28));
+        assert_eq!(parse_page_id(&json!(55)), Some(55));
         assert_eq!(parse_page_id(&json!("不存在")), None);
     }
 

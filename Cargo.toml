@@ -1,6 +1,6 @@
 [package]
 name = "msu2_mini_v3_rust"
-version = "3.12.0"
+version = "3.13.0"
 edition = "2021"
 rust-version = "1.75"
 description = "MSU2_MINI_V3_Rust：USB 副屏工具 Rust 完整重写版（串口 160x80 LCD 副屏 + 26 个显示页面 + HTTP/API 投屏）"

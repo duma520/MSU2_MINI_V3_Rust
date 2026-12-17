@@ -65,6 +65,9 @@ pub fn apply_config_set(data: &Map<String, Value>, dev: Option<&Arc<Device>>) ->
                 if key == "state_machine" {
                     return err("无效页面，可用 /api/pages 查看");
                 }
+                if key == "lcd_change" {
+                    return err("lcd_change 仅支持 0（正向）或 1（反向 180°）");
+                }
                 changed.push(key.clone());
             }
             None => return err(format!("字段 {key} 的值类型错误")),
@@ -75,6 +78,11 @@ pub fn apply_config_set(data: &Map<String, Value>, dev: Option<&Arc<Device>>) ->
         // state_machine 若被点名修改，同步到设备状态机
         if changed.iter().any(|k| k == "state_machine") {
             d.set_page(cfg.state_machine);
+            // 横屏/竖屏的屏幕镜像、相机页（3/4 与 31/32）切换时清掉过期采集帧。
+            let base = config::base_page_id(cfg.state_machine);
+            if base == config::SCREEN_PAGE_ID || base == config::CAMERA_VIDEO_ID {
+                d.clear_screenshot_queues();
+            }
         }
         cfg.sanitize();
         commit_to(d, cfg);
@@ -192,7 +200,10 @@ fn set_int(cfg: &mut Config, key: &str, v: i32) -> Option<()> {
             cfg.state_machine = v;
         }
         "lcd_change" => {
-            cfg.lcd_change = v.rem_euclid(config::LCD_STATE_MESSAGE_CN.len() as i32)
+            if v != 0 && v != 1 {
+                return None;
+            }
+            cfg.lcd_change = v;
         }
         "portrait_flip" => cfg.portrait_flip = if v != 0 { 1 } else { 0 },
         "page_cycle_enable" => cfg.page_cycle_enable = v,
@@ -307,6 +318,26 @@ mod tests {
         let mut cfg = Config::default();
         assert_eq!(set_int(&mut cfg, "state_machine", 99999), None);
         assert!(set_int(&mut cfg, "state_machine", config::SCREEN_PAGE_ID).is_some());
+        // 竖屏一套页面 ID（28..=55）也必须是合法页面。
+        assert!(set_int(
+            &mut cfg,
+            "state_machine",
+            config::portrait_page_id(config::ABOUT_PAGE_ID).unwrap()
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn set_int_only_accepts_plus_minus_180_direction() {
+        let mut cfg = Config::default();
+        assert!(set_int(&mut cfg, "lcd_change", 1).is_some());
+        assert_eq!(cfg.lcd_change, 1);
+        assert!(set_int(&mut cfg, "lcd_change", 0).is_some());
+        // 旧版 90°/镜像方向值不再可用，绝不静默取模成别的东西。
+        for bad in [2, 4, 5, 7, -1, 8] {
+            assert_eq!(set_int(&mut cfg, "lcd_change", bad), None, "value={bad}");
+        }
+        assert_eq!(cfg.lcd_change, 0);
     }
 
     #[test]

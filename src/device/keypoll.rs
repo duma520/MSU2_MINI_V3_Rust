@@ -268,17 +268,19 @@ fn switch_to(dev: &Arc<Device>, page_id: i32) {
         (
             rt.device_name.clone(),
             rt.config.english(),
-            crate::pages::portrait_pages::is_portrait_page(page_id),
+            config::is_portrait_page_id(page_id),
         )
     };
     dev.persist_config();
-    if page_id == config::SCREEN_PAGE_ID || page_id == config::CAMERA_VIDEO_ID {
+    // 屏幕镜像/相机：横屏页 3/4 与竖屏页 31/32 都要清采集队列。
+    let base = config::base_page_id(page_id);
+    if base == config::SCREEN_PAGE_ID || base == config::CAMERA_VIDEO_ID {
         dev.clear_screenshot_queues();
     }
     // 唤醒渲染线程的等待，切页立即生效（不必等满静态页 5 秒周期）
     dev.sleep_wake();
     if is_portrait {
-        // 竖屏专页进入时可能要把固件码从 4..7 归一到 0..3；由渲染线程发一次 lcd_state。
+        // 进入竖屏页：确保渲染线程重设固件方向（画布页归一到 0；动图/相册设 4/5）。
         dev.rt().state_change = 1;
         dev.rt().static_fp = None;
     }
@@ -291,20 +293,17 @@ fn switch_to(dev: &Arc<Device>, page_id: i32) {
 
 /// 切换显示方向（每屏独立、立即生效并持久化）。
 ///
-/// - 普通横屏页：按本屏配置的 `lcd_change` 在 0..=7 循环；下一次渲染检测到
-///   「配置目标 ≠ 已生效方向」后只发一次 `lcd_state`。
-/// - 竖屏页面（专页 28/29，或开启竖屏布局后的画布/设备页面）：页面内容始终是竖版；按键只在「正向 / 翻转 180°」
-///   两种状态间切换（翻转 `portrait_flip`），**不发 `lcd_state`**，画面不会被
-///   固件整体转成侧躺，也不会自动回翻。
+/// - 横屏页：`lcd_change` 只在 0（正向）/ 1（反向 180°）之间切换；下一次渲染检测到
+///   「配置目标 ≠ 已生效方向」后发一次 `lcd_state`。
+/// - 竖屏页（ID 28..=55）：按键切换 `portrait_flip`（正向 / 翻转 180°）；
+///   电脑侧竖屏画布不改变固件方向，由 `send_portrait` 的预旋转处理；
+///   Flash 整帧的竖屏动图/相册由渲染线程发固件码 5↔4。
 pub fn lcd_change(dev: &Arc<Device>) {
     let (name, is_portrait) = {
         let rt = dev.rt();
         (
             rt.device_name.clone(),
-            crate::pages::portrait_layout::page_vertical(
-                rt.state_machine,
-                rt.config.portrait_layout,
-            ),
+            crate::pages::portrait_layout::page_vertical(rt.state_machine),
         )
     };
     if is_portrait {

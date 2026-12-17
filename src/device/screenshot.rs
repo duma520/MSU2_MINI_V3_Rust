@@ -557,7 +557,7 @@ pub fn encode_bitmap(
 
 /// 采集线程主循环。
 ///
-/// 只在当前页面是「屏幕镜像」或「相机视频」时才干活，其他页面直接睡。
+/// 只在当前页面是「屏幕镜像」或「相机视频」（横屏 3/4 或竖屏 31/32）时才干活，其他页面直接睡。
 /// 抓到的最新帧写进 `rt.pending_frame`，页面渲染函数负责真正发出。
 /// 采集线程收尾守卫：复位「已启动」标记，看护逻辑才能重新拉起它。
 struct CaptureGuard(Arc<Device>);
@@ -582,8 +582,9 @@ pub fn run(dev: Arc<Device>, running: Arc<std::sync::atomic::AtomicBool>) {
     while running.load(Ordering::Relaxed) {
         // 页面不对就歇着（对齐 Python：非 SCREEN/CAMERA 页清空队列后慢睡）
         let page = dev.rt().state_machine;
-        let is_screen = page == config::SCREEN_PAGE_ID;
-        let is_camera = page == config::CAMERA_VIDEO_ID;
+        let base = config::base_page_id(page);
+        let is_screen = base == config::SCREEN_PAGE_ID;
+        let is_camera = base == config::CAMERA_VIDEO_ID;
         let active = dev.is_connected() && (is_screen || is_camera);
         if !active {
             dev.clear_pending_frame();
@@ -598,13 +599,10 @@ pub fn run(dev: Arc<Device>, running: Arc<std::sync::atomic::AtomicBool>) {
 
         let shrink_type = dev.rt().config.shrink_type;
         let camera_pref = dev.rt().config.camera_var.clone();
-        // 竖屏布局开启且该页支持软件竖屏时：直接把源位图适配成 80×160，
+        // 当前页是竖屏一套且该页支持电脑侧竖屏时：直接把源位图适配成 80×160，
         // 屏幕镜像 / 相机都得到真正的竖屏画面（见 `device_portrait`）。
-        let portrait_mode = {
-            let rt = dev.rt();
-            rt.config.portrait_layout != 0
-                && crate::pages::portrait_layout::page_supported(page)
-        };
+        let portrait_mode = config::is_portrait_page_id(page)
+            && crate::pages::portrait_layout::page_supported(page);
 
         // 相机页：从摄像头线程取共享快照；屏幕镜像页：抓桌面/窗口
         let shot: Result<Shot, String> = if is_camera {

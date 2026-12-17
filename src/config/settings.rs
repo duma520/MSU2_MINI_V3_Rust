@@ -32,6 +32,12 @@ pub struct SpeedColorRule {
     pub color: String,
 }
 
+/// 旧配置文件里没有 `page_set_schema` 字段：反序列化缺省为 0（触发一次迁移）。
+/// 而程序内的 `Config::default()` 是新版默认配置，直接用当前版本号 2，不触发迁移。
+fn legacy_page_set_schema() -> i32 {
+    0
+}
+
 /// 主配置。字段名与 JSON 键一一对应（Python 用 `__dict__` 直接 dump，键名就是属性名）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -47,9 +53,13 @@ pub struct Config {
     /// 竖屏专页朝向翻转：0 = 默认假定物理安装为顺时针余量；1 = 反过来。
     /// 只在方向码 0~3 时影响竖屏专页的预旋转；真机画面上下颠倒/左右反了时取反即可。
     pub portrait_flip: i32,
-    /// 竖屏页面布局：0 = 横屏版（Python 兼容默认）；1 = 画布类页面统一改用 80×160 竖屏版布局。
-    /// 开启后方向码 0~3 按竖屏口归一（和竖屏专页同一套物理安装假定），网络/磁盘页复用现成竖屏版。
+    /// 历史字段（竖屏布局开关），仅为兼容旧配置保留；新版起横竖两套页面独立，
+    /// `sanitize()` 会把它归零并忽略。
     pub portrait_layout: i32,
+    /// 页面集配置版本：0/1 = 旧版 0..27 + 竖屏开关 / 专页 28、29；2 = 横屏 0..27 + 竖屏 28..55。
+    /// 用于把老用户的配置一次性迁移到新页面 ID，避免升级后落回默认页。
+    #[serde(default = "legacy_page_set_schema")]
+    pub page_set_schema: i32,
 
     // ---------- 动图 ----------
     pub photo_interval_var: f64,
@@ -267,6 +277,7 @@ impl Default for Config {
             lcd_change: 0,
             portrait_flip: 0,
             portrait_layout: 0,
+            page_set_schema: 2,
             photo_interval_var: 0.1,
             second_times: 0,
             camera_var: String::new(),
@@ -509,17 +520,37 @@ impl Config {
 
     /// 未知页面回落到动图页，避免显示空白。
     pub fn sanitize(&mut self) {
+        // 旧配置迁移（只做一次）：旧版 28/29 专页 → 新竖屏 ID；开了旧竖屏布局开关的页面 → 对应竖屏页。
+        if self.page_set_schema < 2 {
+            let old = self.state_machine;
+            let migrated = if old == 28 {
+                Some(super::NETSPEED_PORTRAIT_PAGE_ID)
+            } else if old == 29 {
+                Some(super::DISKIO_PORTRAIT_PAGE_ID)
+            } else if self.portrait_layout != 0 {
+                super::portrait_page_id(old)
+            } else {
+                None
+            };
+            if let Some(p) = migrated {
+                self.state_machine = p;
+            }
+            self.portrait_layout = 0;
+            self.page_set_schema = 2;
+        }
+        // 新的页面集方案不再使用「竖屏布局」全局开关。
+        if self.portrait_layout != 0 {
+            self.portrait_layout = 0;
+        }
         if super::page_index(self.state_machine) == 0 && self.state_machine != GIF_PAGE_ID {
             self.state_machine = GIF_PAGE_ID;
         }
-        if self.lcd_change < 0 || self.lcd_change as usize >= super::LCD_STATE_MESSAGE_CN.len() {
-            self.lcd_change = 0;
+        // 方向只保留 0=正向 / 1=反向 180°，任何历史值（含 2..7 镜像/90°）归一为 0/1。
+        if self.lcd_change != 0 && self.lcd_change != 1 {
+            self.lcd_change = self.lcd_change.rem_euclid(2);
         }
         if self.portrait_flip != 0 {
             self.portrait_flip = 1;
-        }
-        if self.portrait_layout != 0 {
-            self.portrait_layout = 1;
         }
         if self.api_port <= 0 || self.api_port > 65535 {
             self.api_port = 8632;
@@ -585,5 +616,71 @@ mod tests {
         c.refresh_interval_ms = 500;
         c.sanitize();
         assert_eq!(c.refresh_interval_ms, 500);
+    }
+
+    #[test]
+    fn legacy_page_sets_migrate_once_and_keep_landscape_users_untouched() {
+        // 旧版：开了竖屏布局开关的横屏画布页 → 新竖屏页 6+28 = 34。
+        let mut c = Config::default();
+        c.page_set_schema = 0;
+        c.state_machine = crate::config::NETSPEED_PAGE_ID;
+        c.portrait_layout = 1;
+        c.sanitize();
+        assert_eq!(c.state_machine, crate::config::NETSPEED_PORTRAIT_PAGE_ID);
+        assert_eq!(c.portrait_layout, 0);
+        assert_eq!(c.page_set_schema, 2);
+        // 已经是新 ID 时再次 sanitize 不被改动。
+        c.sanitize();
+        assert_eq!(c.state_machine, crate::config::NETSPEED_PORTRAIT_PAGE_ID);
+        // 旧版专页 28/29 → 新的网络/磁盘竖屏页 34/39。
+        let mut a = Config::default();
+        a.page_set_schema = 0;
+        a.state_machine = 28;
+        a.sanitize();
+        assert_eq!(a.state_machine, crate::config::NETSPEED_PORTRAIT_PAGE_ID);
+        let mut b = Config::default();
+        b.page_set_schema = 0;
+        b.state_machine = 29;
+        b.sanitize();
+        assert_eq!(b.state_machine, crate::config::DISKIO_PORTRAIT_PAGE_ID);
+        // 旧版未开竖屏开关的普通横屏页保持原 ID。
+        let mut d = Config::default();
+        d.page_set_schema = 0;
+        d.state_machine = crate::config::ABOUT_PAGE_ID;
+        d.sanitize();
+        assert_eq!(d.state_machine, crate::config::ABOUT_PAGE_ID);
+        assert_eq!(d.page_set_schema, 2);
+    }
+
+    #[test]
+    fn old_json_without_schema_triggers_migration_but_new_default_does_not() {
+        // 老 JSON：没有 page_set_schema 字段 → 0 → 旧 28/29 先迁移。
+        let old: Config = serde_json::from_str(r#"{"state_machine":28}"#).unwrap();
+        assert_eq!(old.page_set_schema, 0);
+        let mut old = old;
+        old.sanitize();
+        assert_eq!(old.state_machine, crate::config::NETSPEED_PORTRAIT_PAGE_ID);
+        assert_eq!(old.page_set_schema, 2);
+        // 程序内默认配置是新版：schema=2，新竖屏 ID 29 不会被当成旧专页搬走。
+        let mut fresh = Config::default();
+        assert_eq!(fresh.page_set_schema, 2);
+        fresh.state_machine = 29;
+        fresh.sanitize();
+        assert_eq!(fresh.state_machine, 29);
+        assert!(crate::config::is_portrait_page_id(fresh.state_machine));
+    }
+
+    #[test]
+    fn direction_values_collapse_to_plus_or_minus_180_only() {
+        for raw in [2, 3, 4, 5, 6, 7, -2, 8] {
+            let mut c = Config::default();
+            c.lcd_change = raw;
+            c.sanitize();
+            assert!(c.lcd_change == 0 || c.lcd_change == 1, "raw={raw}");
+        }
+        let mut c = Config::default();
+        c.lcd_change = 1;
+        c.sanitize();
+        assert_eq!(c.lcd_change, 1);
     }
 }

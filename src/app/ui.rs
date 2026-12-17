@@ -532,16 +532,8 @@ impl AppUi {
                 self.custom.open();
             }
             if self.page_pick != cur {
-                dev.set_page(self.page_pick);
-                {
-                    let mut rt = dev.rt();
-                    rt.config.state_machine = self.page_pick;
-                    rt.state_change = 1;
-                    rt.static_fp = None;
-                }
-                // 页面是每屏独立的状态：写回本屏的配置文件并唤醒渲染线程。
-                dev.persist_config();
-                dev.sleep_wake();
+                // 统一走 API 的切页逻辑：写回本屏配置、清理镜像/相机队列（横竖两套 3/4 与 31/32）。
+                crate::api::cmd::set_page(&dev, self.page_pick);
                 self.draft.state_machine = self.page_pick;
             }
             ui.separator();
@@ -551,7 +543,11 @@ impl AppUi {
             if ui.button("下一页").clicked() {
                 next_page(&dev);
             }
-            if ui.button("切换方向").clicked() {
+            if ui
+                .button("切换方向（180°）")
+                .on_hover_text("横屏页正向 ↔ 反向 180°；竖屏页正立 ↔ 翻转 180°，不再提供 90°/镜像方向")
+                .clicked()
+            {
                 device::keypoll::lcd_change(&dev);
             }
             ui.separator();
@@ -620,30 +616,30 @@ impl AppUi {
                 grid_kv(ui, "固件", &format!("v{fw}"));
                 grid_kv(ui, "序列号", if sn.is_empty() { "—" } else { &sn });
                 grid_kv(ui, "画面", &dev.status_line());
-                // 本屏自己的方向与竖屏朝向（每屏独立，不跟全局草稿走）。
+                // 本屏自己的方向与竖屏朝向（每屏独立，不跟全局草稿走；仅正向/反向 180° 两态）。
                 let (dir_name, dir_now, is_portrait, flip) = {
                     let rt = dev.rt();
+                    let is_portrait = crate::pages::portrait_layout::page_vertical(rt.state_machine);
+                    let dir_val = if is_portrait {
+                        rt.config.portrait_flip.rem_euclid(2)
+                    } else {
+                        rt.config.lcd_change.rem_euclid(2)
+                    };
                     let name = config::LCD_STATE_MESSAGE_CN
-                        .get(rt.config.lcd_change.rem_euclid(config::LCD_STATE_MESSAGE_CN.len() as i32) as usize)
+                        .get(dir_val as usize)
                         .copied()
-                        .unwrap_or("正常");
+                        .unwrap_or("正向 (0°)");
                     (
                         name,
                         rt.lcd_change_now,
-                        crate::pages::portrait_layout::page_vertical(
-                            rt.state_machine,
-                            rt.config.portrait_layout,
-                        ),
+                        is_portrait,
                         rt.config.portrait_flip,
                     )
                 };
                 let dir_text = if is_portrait {
-                    format!(
-                        "{dir_name} · 竖屏页{}",
-                        if flip != 0 { "翻转180°" } else { "正立" }
-                    )
+                    format!("{dir_name} · 竖屏页")
                 } else {
-                    format!("{dir_name}（当前方向码 {dir_now}）")
+                    format!("{dir_name}（实际方向码 {dir_now}）")
                 };
                 grid_kv(ui, "方向", &dir_text);
                 if is_portrait {

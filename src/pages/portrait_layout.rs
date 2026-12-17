@@ -1,19 +1,16 @@
-//! 横屏页面的竖屏版布局（80×160 逻辑画布）+ 横屏画布自适应重排。
+//! 竖屏页面（80×160 逻辑画布）的布局与横屏画布自适应重排。
 //!
-//! 开关：`config.portrait_layout = 1`。开启后：
-//! - 纯文字页（`simple_text` / `lines_text`）按竖屏宽度 72px 重新折行绘制，字号自动缩小到放得下；
-//! - 直接画 160×80 画布的页面经 `reflow()` 按「文字行 → 列块 → 自上而下堆叠」重排成 80×160；
-//!   放不下时等比缩放到 80×160（不裁切内容）；
-//! - 网络流量 / 磁盘读写两页直接复用现成的专用竖屏布局（`portrait_pages`）；
-//! - 设备源页面也全部改为真正的竖屏版：时间、CPU/内存/磁盘/电池状态由电脑
-//!   绘 80×160 画布并整帧发送（`device_portrait`）；屏幕镜像/相机由采集线程
-//!   直接把源画面适配成 80×160；只有 Flash 内的 GIF/相册整帧像素读不到，
-//!   由固件 90° 方向整幅旋转到竖向（仍支持 80×160 整屏，见
-//!   `firmware_vertical_direction`）。
+//! 从本版起横屏、竖屏各是一套独立页面：横屏 ID 0..27（名称以「（横屏）」结尾），
+//! 竖屏 ID 28..55（名称以「（竖屏）」结尾，一一对应）。不再有全局「竖屏布局」开关：
+//! - 选到竖屏文字/画布页时，按竖屏宽度重新折行/重排（`reflow`）；
+//! - 网络流量/磁盘读写竖屏页走专用布局（`portrait_pages`）；
+//! - 时间、状态、屏幕镜像、相机竖屏页由电脑绘 80×160 画布整帧发送（`device_portrait`）；
+//! - 只有 Flash 内的动图/相册整帧像素读不到，竖屏页由固件整幅旋转到竖向
+//!   （`firmware_vertical_direction`），横竖页之间切换会重设方向。
 //!
-//! 方向：竖屏布局与竖屏专页同一套物理安装假定——方向码先对 4 取模（0~3），
+//! 方向：只保留 0=正向 / 1=反向 180° 两态。竖屏页切换方向时翻转 `portrait_flip`：
 //! 逻辑竖屏画布经 `render::portrait::portrait_to_device` 预旋转成 160×80 设备帧，
-//! 预览始终给人眼看到的正立 80×160 图。
+//! 预览始终给人眼看到的正立 80×160 图；横屏页切换方向只翻转 `lcd_change` 0↔1。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -56,12 +53,13 @@ pub fn capture_take() -> Option<Canvas> {
     CAPTURE_CANVAS.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
-/// 纯文字/画布页面的竖屏重排覆盖；这些页面的 `send_canvas` 在开关打开时自动改走竖屏布局。
-/// 不含：竖屏专页（本来就是竖屏）、设备端字库/图库页（固件旋转）。
+/// 接受横屏 ID 或竖屏 ID，统一按基础页 ID 判断是否有电脑侧 80×160 布局。
+/// 不含：动图/相册（Flash 整帧走固件旋转）、网络流量/磁盘读写（专用竖屏布局）。
 pub fn page_supported(page_id: i32) -> bool {
     use crate::config::*;
+    let base = base_page_id(page_id);
     matches!(
-        page_id,
+        base,
         ABOUT_PAGE_ID
             | MARQUEE_PAGE_ID
             | PCTIME_PAGE_ID
@@ -92,7 +90,10 @@ pub fn page_supported(page_id: i32) -> bool {
 /// 整帧内容存放在设备 Flash 里、电脑侧无法读取像素重排的页面：
 /// 只对它们使用固件旋转方向（时间/状态/镜像/相机已改为电脑侧竖屏画布）。
 pub fn firmware_vertical_page(page_id: i32) -> bool {
-    matches!(page_id, config::GIF_PAGE_ID | config::PHOTO_PAGE_ID)
+    matches!(
+        config::base_page_id(page_id),
+        config::GIF_PAGE_ID | config::PHOTO_PAGE_ID
+    )
 }
 
 /// 固件整幅旋转方向码（仅 4/5 两种）：
@@ -107,21 +108,20 @@ pub fn firmware_vertical_direction(flip: bool) -> i32 {
     }
 }
 
-/// 某页面在当前竖屏布局配置下是否走竖屏路径（供界面、按键、API 状态共用）：
-/// - 第 28/29 专用竖屏页始终为 true；
-/// - 开启 `portrait_layout` 后，所有画布重排页、设备真竖屏页（时间/状态/镜像/相机）
-///   以及走固件旋转的 GIF/相册两页都为 true。
-pub fn page_vertical(page_id: i32, portrait_layout: i32) -> bool {
-    crate::pages::portrait_pages::is_portrait_page(page_id)
-        || (portrait_layout != 0
-            && (page_supported(page_id) || firmware_vertical_page(page_id)))
+/// 页面是否属于竖屏页面集（ID 28..=55）。横竖两套各自独立，不再受配置开关影响。
+pub fn page_vertical(page_id: i32) -> bool {
+    config::is_portrait_page_id(page_id)
 }
 
-/// 当前设备 + 当前页是否启用竖屏重排。
+/// 当前设备正在渲染的页面是否就是 `page_id` 对应的竖屏版（供文字/画布页内部选择竖屏布局）。
+/// `page_id` 传横屏基础常量或当前竖屏 ID 都可以；横屏页恒为 false。
 /// 注意：调用方不能持有 `dev.rt()` 守卫时调用本函数（内部会再取锁）。
 pub fn active_for(dev: &Arc<Device>, page_id: i32) -> bool {
-    let on = dev.rt().config.portrait_layout != 0;
-    on && page_supported(page_id)
+    let rt = dev.rt();
+    let cur = rt.state_machine;
+    config::is_portrait_page_id(cur)
+        && config::base_page_id(cur) == config::base_page_id(page_id)
+        && page_supported(cur)
 }
 
 /// 竖屏逻辑画布 → 设备帧预旋转 → 发送（预览用正立逻辑图）。
@@ -767,14 +767,22 @@ mod tests {
         // Flash 整帧页无法重排，走固件整幅旋转；专用竖屏页/横屏原生页不进重排。
         assert!(!page_supported(config::GIF_PAGE_ID));
         assert!(!page_supported(config::PHOTO_PAGE_ID));
-        assert!(!page_supported(config::NETSPEED_PORTRAIT_PAGE_ID));
+        assert!(!page_supported(config::NETSPEED_PAGE_ID));
         assert!(!page_supported(config::DISKIO_PAGE_ID));
+        // 同一套函数接受竖屏 ID：按基础页判断。
+        assert!(page_supported(config::portrait_page_id(config::ABOUT_PAGE_ID).unwrap()));
+        assert!(page_supported(config::portrait_page_id(config::SCREEN_PAGE_ID).unwrap()));
+        assert!(page_supported(config::portrait_page_id(config::PCTIME_PAGE_ID).unwrap()));
+        assert!(!page_supported(config::portrait_page_id(config::GIF_PAGE_ID).unwrap()));
+        assert!(!page_supported(config::NETSPEED_PORTRAIT_PAGE_ID));
     }
 
     #[test]
     fn firmware_vertical_only_flash_pages_and_uses_4_or_5() {
         assert!(firmware_vertical_page(config::GIF_PAGE_ID));
         assert!(firmware_vertical_page(config::PHOTO_PAGE_ID));
+        assert!(firmware_vertical_page(config::portrait_page_id(config::GIF_PAGE_ID).unwrap()));
+        assert!(firmware_vertical_page(config::portrait_page_id(config::PHOTO_PAGE_ID).unwrap()));
         for id in [
             config::PCTIME_PAGE_ID,
             config::STATE_PAGE_ID,
@@ -790,23 +798,28 @@ mod tests {
     }
 
     #[test]
-    fn every_non_flash_page_routes_to_portrait() {
-        // 除 GIF/相册（Flash 整帧，走固件整幅旋转）外，所有页面在竖屏开关下
-        // 都必须有竖屏版：page_supported 重排、专用竖屏页，或 render_current
-        // 里直接转给 portrait_pages 的流量/磁盘两页。
-        for (id, _) in config::PAGE_ID_CN.iter() {
-            if *id == config::GIF_PAGE_ID || *id == config::PHOTO_PAGE_ID {
+    fn every_landscape_page_has_a_suffixed_portrait_twin() {
+        // 横竖各 28 页、一一对应；名称后缀明确，竖屏不是横屏页的别名。
+        assert_eq!(config::PAGE_ID_CN.len(), 56);
+        assert_eq!(config::PAGE_ID_EN.len(), 56);
+        for base in 0..config::LANDSCAPE_PAGE_COUNT {
+            let portrait = config::portrait_page_id(base).expect("横屏 base 应有竖屏对应页");
+            assert!(config::page_name(base, false).ends_with("（横屏）"), "横屏页 {base} 缺后缀");
+            assert!(config::page_name(portrait, false).ends_with("（竖屏）"), "竖屏页 {portrait} 缺后缀");
+            assert!(config::page_name(base, true).ends_with(" (Landscape)"));
+            assert!(config::page_name(portrait, true).ends_with(" (Portrait)"));
+            assert!(page_vertical(portrait));
+            assert!(!page_vertical(base));
+            // 除 Flash 整帧页（走固件方向）外，所有竖屏页都必须有渲染路径：
+            // page_supported 重排/电脑侧绘制，或网络流量/磁盘读写的专用竖屏布局。
+            if firmware_vertical_page(base) {
                 continue;
             }
-            let dedicated = matches!(
-                *id,
-                config::NETSPEED_PAGE_ID | config::DISKIO_PAGE_ID
-            );
+            let dedicated = matches!(base, config::NETSPEED_PAGE_ID | config::DISKIO_PAGE_ID);
             assert!(
-                page_supported(*id)
-                    || crate::pages::portrait_pages::is_portrait_page(*id)
-                    || dedicated,
-                "页面 {id} 在竖屏开关下没有竖屏布局"
+                page_supported(portrait) || dedicated,
+                "页面 {portrait}（{}）没有竖屏布局",
+                config::page_name(portrait, false)
             );
         }
     }
@@ -921,20 +934,15 @@ mod tests {
     }
 
     #[test]
-    fn page_vertical_reflects_layout_switch_and_dedicated_pages() {
-        // 专用竖屏页永远算竖屏。
-        assert!(page_vertical(config::NETSPEED_PORTRAIT_PAGE_ID, 0));
-        assert!(page_vertical(config::DISKIO_PORTRAIT_PAGE_ID, 0));
-        // 布局关闭：设备页/画布页/GIF 都是横屏。
-        assert!(!page_vertical(config::PCTIME_PAGE_ID, 0));
-        assert!(!page_vertical(config::ABOUT_PAGE_ID, 0));
-        assert!(!page_vertical(config::GIF_PAGE_ID, 0));
-        // 布局开启：画布页、设备真竖屏页与固件旋转页都算竖屏。
-        assert!(page_vertical(config::PCTIME_PAGE_ID, 1));
-        assert!(page_vertical(config::STATE_PAGE_ID, 1));
-        assert!(page_vertical(config::SCREEN_PAGE_ID, 1));
-        assert!(page_vertical(config::CAMERA_VIDEO_ID, 1));
-        assert!(page_vertical(config::GIF_PAGE_ID, 1));
-        assert!(page_vertical(config::PHOTO_PAGE_ID, 1));
+    fn page_vertical_is_decided_by_page_set_only() {
+        assert!(page_vertical(config::NETSPEED_PORTRAIT_PAGE_ID));
+        assert!(page_vertical(config::DISKIO_PORTRAIT_PAGE_ID));
+        assert!(page_vertical(config::portrait_page_id(config::PCTIME_PAGE_ID).unwrap()));
+        assert!(page_vertical(config::portrait_page_id(config::GIF_PAGE_ID).unwrap()));
+        assert!(!page_vertical(config::PCTIME_PAGE_ID));
+        assert!(!page_vertical(config::ABOUT_PAGE_ID));
+        assert!(!page_vertical(config::GIF_PAGE_ID));
+        assert!(!page_vertical(config::PHOTO_PAGE_ID));
+        assert!(!page_vertical(9999));
     }
 }
