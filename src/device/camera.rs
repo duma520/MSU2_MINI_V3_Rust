@@ -54,15 +54,20 @@ use nokhwa::Camera;
 use super::screenshot::Bitmap;
 use crate::util::log;
 
-/// 目标分辨率宽度。
+/// 目标分辨率宽度（竖屏模式下的最小档）。
 ///
-/// 320x240 是实测这台相机稳定的档位；640x480 会因为 USB 带宽不足而开流失败，
-/// 所以这里不做自适应，直接锁死（小屏本身只有 160x80）。
-pub const TARGET_W: u32 = 320;
+/// 2026-12-17 摄像头切换为竖屏模式后只上报竖屏档位（最小 480x640，MJPEG），
+/// 旧版的 320x240 已不存在；请求 320x240 连 `Closest` 都会失败，导致相机页
+/// 打不开。实测 480x640@30 MJPEG 可正常开流、取帧，且是竖屏档里带宽最低的。
+pub const TARGET_W: u32 = 480;
 /// 目标分辨率高度。
-pub const TARGET_H: u32 = 240;
+pub const TARGET_H: u32 = 640;
 /// 目标帧率。
 pub const TARGET_FPS: u32 = 30;
+
+/// 摄像头仍处于横屏模式时的兼容档位（320x240@30 MJPEG，旧版固件/模式实测稳定）。
+const LANDSCAPE_W: u32 = 320;
+const LANDSCAPE_H: u32 = 240;
 
 /// 开流后要丢弃的预热帧数量（实测前 3 帧全黑，取 5 帧留余量）。
 const WARMUP_FRAMES: u32 = 5;
@@ -254,26 +259,42 @@ fn resolve_index(pref: &str) -> CameraIndex {
 
 /// 打开相机并返回可用的 `Camera`。
 ///
-/// 先按「320x240 / MJPEG / 30fps」精确要格式；部分驱动不认精确档，
-/// 这时退到「最接近」再试一次，避免因为帧率差 1fps 就打不开。
+/// 先按竖屏模式的「480x640 / MJPEG / 30fps」精确要格式；若摄像头仍处于横屏模式，
+/// 再按旧档「320x240 / MJPEG / 30fps」精确要一次；都不行才退到「最接近」。
+/// 选择尽量小的竖屏档，是因为 960x1280 及以上在 USB 带宽/解码上开销更大，
+/// 而小屏自身只有 80x160（横屏 160x80）。
 fn open_camera(pref: &str) -> Result<Camera, String> {
     // 必须先给**本线程**建 COM 套间，再碰任何 MF 对象。
     com_init_once_for_this_thread();
 
-    let want = CameraFormat::new(
+    let landscape = CameraFormat::new(
+        Resolution::new(LANDSCAPE_W, LANDSCAPE_H),
+        FrameFormat::MJPEG,
+        TARGET_FPS,
+    );
+    let portrait = CameraFormat::new(
         Resolution::new(TARGET_W, TARGET_H),
         FrameFormat::MJPEG,
         TARGET_FPS,
     );
     let idx = resolve_index(pref);
 
-    let exact = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(want));
-    match Camera::new(idx.clone(), exact) {
+    let exact_portrait = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(portrait));
+    match Camera::new(idx.clone(), exact_portrait) {
         Ok(c) => Ok(c),
         Err(first) => {
-            let closest = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(want));
-            Camera::new(idx, closest)
-                .map_err(|e| format!("打开摄像头失败：{first}；改用最接近格式仍失败：{e}"))
+            // 兼容用户把摄像头切回横屏模式：320x240@30 MJPEG 是旧版稳定档位。
+            let exact_landscape =
+                RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(landscape));
+            if let Ok(c) = Camera::new(idx.clone(), exact_landscape) {
+                return Ok(c);
+            }
+            let closest = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(portrait));
+            Camera::new(idx, closest).map_err(|e| {
+                format!(
+                    "打开摄像头失败：竖屏 {TARGET_W}x{TARGET_H}@{TARGET_FPS} MJPEG 精确档失败（{first}）；横屏 {LANDSCAPE_W}x{LANDSCAPE_H}@{TARGET_FPS} MJPEG 精确档也失败；改用最接近竖屏档仍失败：{e}"
+                )
+            })
         }
     }
 }
@@ -606,11 +627,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn target_format_is_320x240() {
-        // 与相机页实际使用的格式保持绑定：改这里必须同步改 UI 预览比例
-        assert_eq!(TARGET_W, 320);
-        assert_eq!(TARGET_H, 240);
+    fn target_format_is_portrait_480x640() {
+        // 与相机页实际使用的格式保持绑定：改这里必须同步改 UI 预览比例与文档
+        assert_eq!(TARGET_W, 480);
+        assert_eq!(TARGET_H, 640);
         assert_eq!(TARGET_FPS, 30);
+        assert_eq!((LANDSCAPE_W, LANDSCAPE_H), (320, 240));
     }
 
     #[test]

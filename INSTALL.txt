@@ -1,10 +1,10 @@
-MSU2_MINI_V3_Rust v3.13.0 — 安装与快速上手（三步）
+MSU2_MINI_V3_Rust v3.14.0 — 安装与快速上手（三步）
 ====================================================
 
 第 1 步：解压
-  把压缩包解压到任意可写目录（例如 D:\Tools\MSU2_MINI_V3_Rust-v3.13.0）。
+  把压缩包解压到任意可写目录（例如 D:\Tools\MSU2_MINI_V3_Rust-v3.14.0）。
   目录结构应为：
-    MSU2_MINI_V3_Rust-v3.13.0\
+    MSU2_MINI_V3_Rust-v3.14.0\
       MSU2_MINI_V3_Rust.exe     ← 主程序（无控制台窗口）
       assets\                   ← 字体目录（Orbitron 开源字体已自带）
       icon.ico
@@ -23,7 +23,7 @@ MSU2_MINI_V3_Rust v3.13.0 — 安装与快速上手（三步）
   没有该字体时程序仍可运行（界面用内置字体），但 LCD 页面里的中文会显示空白。
 
 第 3 步：运行
-  双击 MSU2_MINI_V3_Rust.exe。窗口标题应显示「USB副屏工具 v3.13.0」。
+  双击 MSU2_MINI_V3_Rust.exe。窗口标题应显示「USB副屏工具 v3.14.0」。
   程序会自动扫描串口并连接已插入的 USB 副屏，左侧列出「屏幕1 / 屏幕2 …」。
   日志与配置写在 exe 同目录（MSU2_MINI_log.txt、config\），不会写到系统目录。
 
