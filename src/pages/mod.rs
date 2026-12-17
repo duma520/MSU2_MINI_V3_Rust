@@ -13,6 +13,7 @@
 //!   回到横屏页时再按配置的原始方向码（含 4..7）恢复。
 
 pub mod cache;
+pub mod device_portrait;
 pub mod device_pages;
 pub mod gauge_pages;
 pub mod graph_pages;
@@ -94,9 +95,14 @@ pub fn render_current(dev: &Arc<Device>) -> Result<(), String> {
             .config
             .lcd_change
             .rem_euclid(config::LCD_STATE_MESSAGE_CN.len() as i32);
-        // 竖屏开关打开时，会被重排成竖屏布局的画布页也按竖屏口归一方向码（0~3）。
-        let pl = rt.config.portrait_layout != 0 && portrait_layout::page_supported(rt.state_machine);
-        if portrait_pages::is_portrait_page(rt.state_machine) || pl {
+        // 竖屏开关打开时，会被重排/重绘成竖屏布局的页面按竖屏口归一方向码（0~3）；
+        // 整帧像素在设备 Flash 里的 GIF/相册无法重排，改用固件旋转方向抵消安装角度。
+        let pl = rt.config.portrait_layout != 0;
+        if pl && portrait_layout::firmware_vertical_page(rt.state_machine) {
+            portrait_layout::firmware_vertical_direction(rt.config.portrait_flip != 0)
+        } else if portrait_pages::is_portrait_page(rt.state_machine)
+            || (pl && portrait_layout::page_supported(rt.state_machine))
+        {
             want.rem_euclid(4)
         } else {
             want
@@ -148,10 +154,30 @@ pub fn render_current(dev: &Arc<Device>) -> Result<(), String> {
         }
     }
     match page {
-        config::PCTIME_PAGE_ID => device_pages::show_pc_time(dev),
+        config::PCTIME_PAGE_ID => {
+            if portrait_layout::active_for(dev, page) {
+                device_portrait::show_pc_time_portrait(dev)
+            } else {
+                device_pages::show_pc_time(dev)
+            }
+        }
         config::PHOTO_PAGE_ID => static_loop(dev, "photo", device_pages::show_photo),
-        config::SCREEN_PAGE_ID | config::CAMERA_VIDEO_ID => device_pages::show_screen(dev),
-        config::STATE_PAGE_ID => device_pages::show_pc_state(dev),
+        // GIF / 相册：内容像素在设备 Flash 里读不到，竖屏时仅把整幅画面按固件方向
+        // 旋转到竖向铺满 160×80 的竖屏口（方向目标见上方 `target` 的计算）。
+        config::SCREEN_PAGE_ID | config::CAMERA_VIDEO_ID => {
+            if portrait_layout::active_for(dev, page) {
+                device_portrait::show_screen_portrait(dev)
+            } else {
+                device_pages::show_screen(dev)
+            }
+        }
+        config::STATE_PAGE_ID => {
+            if portrait_layout::active_for(dev, page) {
+                device_portrait::show_pc_state_portrait(dev)
+            } else {
+                device_pages::show_pc_state(dev)
+            }
+        }
         config::NETSPEED_PAGE_ID => graph_pages::show_netspeed(dev),
         config::NETSPEED_PORTRAIT_PAGE_ID => portrait_pages::show_netspeed_portrait(dev),
         config::CUSTOM1_PAGE_ID => graph_pages::show_custom_two_rows(dev),

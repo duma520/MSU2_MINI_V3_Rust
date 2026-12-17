@@ -630,7 +630,10 @@ impl AppUi {
                     (
                         name,
                         rt.lcd_change_now,
-                        crate::pages::portrait_pages::is_portrait_page(rt.state_machine),
+                        crate::pages::portrait_layout::page_vertical(
+                            rt.state_machine,
+                            rt.config.portrait_layout,
+                        ),
                         rt.config.portrait_flip,
                     )
                 };
@@ -648,7 +651,7 @@ impl AppUi {
                     let mut flip_now = flip != 0;
                     if ui
                         .checkbox(&mut flip_now, "竖屏整体翻转 180°")
-                        .on_hover_text("竖屏专页上下、左右互换；「切换方向」按钮会自动翻转本项")
+                        .on_hover_text("竖屏页面上下、左右互换；「切换方向」按钮会自动翻转本项")
                         .changed()
                     {
                         {

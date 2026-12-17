@@ -293,7 +293,7 @@ fn switch_to(dev: &Arc<Device>, page_id: i32) {
 ///
 /// - 普通横屏页：按本屏配置的 `lcd_change` 在 0..=7 循环；下一次渲染检测到
 ///   「配置目标 ≠ 已生效方向」后只发一次 `lcd_state`。
-/// - 竖屏专页（ID 28/29）：页面内容始终是竖版；按键只在「正向 / 翻转 180°」
+/// - 竖屏页面（专页 28/29，或开启竖屏布局后的画布/设备页面）：页面内容始终是竖版；按键只在「正向 / 翻转 180°」
 ///   两种状态间切换（翻转 `portrait_flip`），**不发 `lcd_state`**，画面不会被
 ///   固件整体转成侧躺，也不会自动回翻。
 pub fn lcd_change(dev: &Arc<Device>) {
@@ -301,7 +301,10 @@ pub fn lcd_change(dev: &Arc<Device>) {
         let rt = dev.rt();
         (
             rt.device_name.clone(),
-            crate::pages::portrait_pages::is_portrait_page(rt.state_machine),
+            crate::pages::portrait_layout::page_vertical(
+                rt.state_machine,
+                rt.config.portrait_layout,
+            ),
         )
     };
     if is_portrait {

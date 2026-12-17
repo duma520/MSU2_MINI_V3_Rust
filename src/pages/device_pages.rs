@@ -249,7 +249,7 @@ pub fn show_pc_state(dev: &Arc<Device>) -> Result<(), String> {
 }
 
 /// 读 CPU / 内存 / 电池 / 磁盘 四个百分比。
-fn read_gauges() -> (i32, i32, i32, i32) {
+pub(crate) fn read_gauges() -> (i32, i32, i32, i32) {
     use crate::hwmon::sys_refresh;
     let cpu;
     let mut ram = 0i32;

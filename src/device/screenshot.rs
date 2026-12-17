@@ -598,12 +598,34 @@ pub fn run(dev: Arc<Device>, running: Arc<std::sync::atomic::AtomicBool>) {
 
         let shrink_type = dev.rt().config.shrink_type;
         let camera_pref = dev.rt().config.camera_var.clone();
+        // 竖屏布局开启且该页支持软件竖屏时：直接把源位图适配成 80×160，
+        // 屏幕镜像 / 相机都得到真正的竖屏画面（见 `device_portrait`）。
+        let portrait_mode = {
+            let rt = dev.rt();
+            rt.config.portrait_layout != 0
+                && crate::pages::portrait_layout::page_supported(page)
+        };
 
         // 相机页：从摄像头线程取共享快照；屏幕镜像页：抓桌面/窗口
-        let shot = if is_camera {
+        let shot: Result<Shot, String> = if is_camera {
             set_camera_gate(true);
+            let (dx, dy) = (burn_dx_now(&dev), burn_dy_now(&dev));
             match crate::device::camera::take_latest(&camera_pref) {
-                Ok(bmp) => encode_bitmap(&bmp, shrink_type, burn_dx_now(&dev), burn_dy_now(&dev)),
+                Ok(bmp) => {
+                    if portrait_mode {
+                        Ok(Shot::Portrait(
+                            crate::pages::device_portrait::fit_bitmap_to_portrait(
+                                bmp.width,
+                                bmp.height,
+                                &bmp.data,
+                                shrink_type,
+                            ),
+                        ))
+                    } else {
+                        encode_bitmap(&bmp, shrink_type, dx, dy)
+                            .map(|(c, h)| Shot::Landscape(c, h))
+                    }
+                }
                 Err(e) => Err(e),
             }
         } else {
@@ -618,11 +640,28 @@ pub fn run(dev: Arc<Device>, running: Arc<std::sync::atomic::AtomicBool>) {
                     rt.burn_offset_y.max(0) as u32,
                 )
             };
-            capture_and_encode(target, shrink_type, dx, dy)
+            match grab(target) {
+                Ok(bmp) => {
+                    if portrait_mode {
+                        Ok(Shot::Portrait(
+                            crate::pages::device_portrait::fit_bitmap_to_portrait(
+                                bmp.width,
+                                bmp.height,
+                                &bmp.data,
+                                shrink_type,
+                            ),
+                        ))
+                    } else {
+                        encode_bitmap(&bmp, shrink_type, dx, dy)
+                            .map(|(c, h)| Shot::Landscape(c, h))
+                    }
+                }
+                Err(e) => Err(e),
+            }
         };
 
         match shot {
-            Ok((canvas, hexstream)) => {
+            Ok(Shot::Landscape(canvas, hexstream)) => {
                 if !last_error.is_empty() {
                     last_error.clear();
                 }
@@ -632,6 +671,17 @@ pub fn run(dev: Arc<Device>, running: Arc<std::sync::atomic::AtomicBool>) {
                     dev.set_preview_rgb(rgb);
                 }
                 dev.set_pending_frame(hexstream);
+            }
+            Ok(Shot::Portrait(canvas)) => {
+                if !last_error.is_empty() {
+                    last_error.clear();
+                }
+                // 竖屏画布本身就是逻辑正立的 80×160，预览直接按竖屏显示。
+                if dev.rt().config.preview_enabled != 0 {
+                    let rgb = crate::device::frame::canvas_to_rgb888(&canvas);
+                    dev.set_preview_rgb_shaped(rgb, true);
+                }
+                dev.set_pending_portrait(canvas);
             }
             Err(e) => {
                 if e != last_error {
@@ -651,6 +701,12 @@ pub fn run(dev: Arc<Device>, running: Arc<std::sync::atomic::AtomicBool>) {
         // 帧率控制（含能效降频）
         fps_control(&dev);
     }
+}
+
+/// 采集线程一帧的输出：横屏走原有整帧编码，竖屏直接给逻辑 80×160 画布。
+enum Shot {
+    Landscape(Canvas, Vec<u8>),
+    Portrait(Canvas),
 }
 
 fn sleep_ms(ms: u64) {

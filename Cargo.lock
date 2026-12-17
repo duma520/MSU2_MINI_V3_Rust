@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "msu2_mini_v3_rust"
-version = "3.11.0"
+version = "3.12.0"
 dependencies = [
  "base64",
  "chrono",

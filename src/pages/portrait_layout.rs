@@ -5,8 +5,11 @@
 //! - 直接画 160×80 画布的页面经 `reflow()` 按「文字行 → 列块 → 自上而下堆叠」重排成 80×160；
 //!   放不下时等比缩放到 80×160（不裁切内容）；
 //! - 网络流量 / 磁盘读写两页直接复用现成的专用竖屏布局（`portrait_pages`）；
-//! - 设备端字库/图库页（时间、系统状态、动图、相册、屏幕镜像、相机）不重排，
-//!   它们由固件 90° 方向直接转正，保持原样。
+//! - 设备源页面也全部改为真正的竖屏版：时间、CPU/内存/磁盘/电池状态由电脑
+//!   绘 80×160 画布并整帧发送（`device_portrait`）；屏幕镜像/相机由采集线程
+//!   直接把源画面适配成 80×160；只有 Flash 内的 GIF/相册整帧像素读不到，
+//!   由固件 90° 方向整幅旋转到竖向（仍支持 80×160 整屏，见
+//!   `firmware_vertical_direction`）。
 //!
 //! 方向：竖屏布局与竖屏专页同一套物理安装假定——方向码先对 4 取模（0~3），
 //! 逻辑竖屏画布经 `render::portrait::portrait_to_device` 预旋转成 160×80 设备帧，
@@ -61,6 +64,10 @@ pub fn page_supported(page_id: i32) -> bool {
         page_id,
         ABOUT_PAGE_ID
             | MARQUEE_PAGE_ID
+            | PCTIME_PAGE_ID
+            | STATE_PAGE_ID
+            | SCREEN_PAGE_ID
+            | CAMERA_VIDEO_ID
             | PING_PAGE_ID
             | PROC_PAGE_ID
             | TIMER_PAGE_ID
@@ -80,6 +87,34 @@ pub fn page_supported(page_id: i32) -> bool {
             | CUSTOM1_PAGE_ID
             | CUSTOM2_PAGE_ID
     )
+}
+
+/// 整帧内容存放在设备 Flash 里、电脑侧无法读取像素重排的页面：
+/// 只对它们使用固件旋转方向（时间/状态/镜像/相机已改为电脑侧竖屏画布）。
+pub fn firmware_vertical_page(page_id: i32) -> bool {
+    matches!(page_id, config::GIF_PAGE_ID | config::PHOTO_PAGE_ID)
+}
+
+/// 固件整幅旋转方向码（仅 4/5 两种）：
+/// `portrait_flip == false` 时假定物理安装顺时针（人眼看到的原生帧顺时针转了一次），
+/// 因此固件需反向旋转 90° 抵消 → 方向码 **5（逆时针90°）**；
+/// `portrait_flip == true`（物理安装逆时针）→ 方向码 **4（顺时针90°）**。
+pub fn firmware_vertical_direction(flip: bool) -> i32 {
+    if flip {
+        4
+    } else {
+        5
+    }
+}
+
+/// 某页面在当前竖屏布局配置下是否走竖屏路径（供界面、按键、API 状态共用）：
+/// - 第 28/29 专用竖屏页始终为 true；
+/// - 开启 `portrait_layout` 后，所有画布重排页、设备真竖屏页（时间/状态/镜像/相机）
+///   以及走固件旋转的 GIF/相册两页都为 true。
+pub fn page_vertical(page_id: i32, portrait_layout: i32) -> bool {
+    crate::pages::portrait_pages::is_portrait_page(page_id)
+        || (portrait_layout != 0
+            && (page_supported(page_id) || firmware_vertical_page(page_id)))
 }
 
 /// 当前设备 + 当前页是否启用竖屏重排。
@@ -724,12 +759,56 @@ mod tests {
     fn page_matrix_matches_design() {
         assert!(page_supported(config::ABOUT_PAGE_ID));
         assert!(page_supported(config::CUSTOM2_PAGE_ID));
-        assert!(!page_supported(config::SCREEN_PAGE_ID));
-        assert!(!page_supported(config::PCTIME_PAGE_ID));
-        assert!(!page_supported(config::STATE_PAGE_ID));
+        // 设备源页面已改为真正的竖屏版（电脑侧 80×160 画布或采集线程适配）。
+        assert!(page_supported(config::SCREEN_PAGE_ID));
+        assert!(page_supported(config::CAMERA_VIDEO_ID));
+        assert!(page_supported(config::PCTIME_PAGE_ID));
+        assert!(page_supported(config::STATE_PAGE_ID));
+        // Flash 整帧页无法重排，走固件整幅旋转；专用竖屏页/横屏原生页不进重排。
         assert!(!page_supported(config::GIF_PAGE_ID));
+        assert!(!page_supported(config::PHOTO_PAGE_ID));
         assert!(!page_supported(config::NETSPEED_PORTRAIT_PAGE_ID));
         assert!(!page_supported(config::DISKIO_PAGE_ID));
+    }
+
+    #[test]
+    fn firmware_vertical_only_flash_pages_and_uses_4_or_5() {
+        assert!(firmware_vertical_page(config::GIF_PAGE_ID));
+        assert!(firmware_vertical_page(config::PHOTO_PAGE_ID));
+        for id in [
+            config::PCTIME_PAGE_ID,
+            config::STATE_PAGE_ID,
+            config::SCREEN_PAGE_ID,
+            config::CAMERA_VIDEO_ID,
+            config::ABOUT_PAGE_ID,
+        ] {
+            assert!(!firmware_vertical_page(id));
+        }
+        // 物理安装顺时针(flip=false) → 固件逆时针 5；逆时针(flip=true) → 顺时针 4。
+        assert_eq!(firmware_vertical_direction(false), 5);
+        assert_eq!(firmware_vertical_direction(true), 4);
+    }
+
+    #[test]
+    fn every_non_flash_page_routes_to_portrait() {
+        // 除 GIF/相册（Flash 整帧，走固件整幅旋转）外，所有页面在竖屏开关下
+        // 都必须有竖屏版：page_supported 重排、专用竖屏页，或 render_current
+        // 里直接转给 portrait_pages 的流量/磁盘两页。
+        for (id, _) in config::PAGE_ID_CN.iter() {
+            if *id == config::GIF_PAGE_ID || *id == config::PHOTO_PAGE_ID {
+                continue;
+            }
+            let dedicated = matches!(
+                *id,
+                config::NETSPEED_PAGE_ID | config::DISKIO_PAGE_ID
+            );
+            assert!(
+                page_supported(*id)
+                    || crate::pages::portrait_pages::is_portrait_page(*id)
+                    || dedicated,
+                "页面 {id} 在竖屏开关下没有竖屏布局"
+            );
+        }
     }
 
     #[test]
@@ -839,5 +918,23 @@ mod tests {
         let short0 = marquee_canvas("短", 24, (0, 255, 0), (0, 0, 0), 0.0);
         assert_eq!(short.data, short0.data, "放得下的短文本应静态居中");
         assert!(ink(&short) > 20);
+    }
+
+    #[test]
+    fn page_vertical_reflects_layout_switch_and_dedicated_pages() {
+        // 专用竖屏页永远算竖屏。
+        assert!(page_vertical(config::NETSPEED_PORTRAIT_PAGE_ID, 0));
+        assert!(page_vertical(config::DISKIO_PORTRAIT_PAGE_ID, 0));
+        // 布局关闭：设备页/画布页/GIF 都是横屏。
+        assert!(!page_vertical(config::PCTIME_PAGE_ID, 0));
+        assert!(!page_vertical(config::ABOUT_PAGE_ID, 0));
+        assert!(!page_vertical(config::GIF_PAGE_ID, 0));
+        // 布局开启：画布页、设备真竖屏页与固件旋转页都算竖屏。
+        assert!(page_vertical(config::PCTIME_PAGE_ID, 1));
+        assert!(page_vertical(config::STATE_PAGE_ID, 1));
+        assert!(page_vertical(config::SCREEN_PAGE_ID, 1));
+        assert!(page_vertical(config::CAMERA_VIDEO_ID, 1));
+        assert!(page_vertical(config::GIF_PAGE_ID, 1));
+        assert!(page_vertical(config::PHOTO_PAGE_ID, 1));
     }
 }

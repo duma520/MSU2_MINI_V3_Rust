@@ -177,7 +177,10 @@ pub fn get_status() -> Resp {
                 rt.device_state == 1,
                 page_name_of(rt.state_machine),
                 rt.config.lcd_change,
-                crate::pages::portrait_pages::is_portrait_page(rt.state_machine),
+                crate::pages::portrait_layout::page_vertical(
+                    rt.state_machine,
+                    rt.config.portrait_layout,
+                ),
                 rt.config.portrait_flip,
             )
         }
@@ -192,7 +195,10 @@ pub fn get_status() -> Resp {
             "connected": rt.device_state == 1,
             "page": page_name_of(rt.state_machine),
             "direction": rt.config.lcd_change,
-            "portrait": crate::pages::portrait_pages::is_portrait_page(rt.state_machine),
+            "portrait": crate::pages::portrait_layout::page_vertical(
+                rt.state_machine,
+                rt.config.portrait_layout,
+            ),
             "portrait_flip": rt.config.portrait_flip,
         }));
     }
@@ -575,7 +581,10 @@ pub fn apply_orientation(data: &Map<String, Value>, dev: Option<&Arc<Device>>) -
         .unwrap_or("正常");
     let portrait = {
         let rt = d.rt();
-        crate::pages::portrait_pages::is_portrait_page(rt.state_machine)
+        crate::pages::portrait_layout::page_vertical(
+            rt.state_machine,
+            rt.config.portrait_layout,
+        )
     };
     json!({"ok": true, "direction": idx, "direction_name": name, "portrait": portrait, "portrait_flip": flip})
 }

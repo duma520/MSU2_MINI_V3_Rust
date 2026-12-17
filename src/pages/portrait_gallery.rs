@@ -3,7 +3,9 @@
 //! 与 `portrait_layout::write_gallery` 的合成样例不同：这里用**离线假设备**
 //! （不占串口、不进设备表）逐个调用真实页面渲染入口 `pages::render_current`，
 //! 由捕获钩子拿到「发送前的人眼所见 80×160 逻辑画布」，再放大保存 PNG。
-//! 页面代码不做任何改动：竖屏重排/折行/专用竖屏页走的都是线上同一条路径。
+//! 竖屏重排/折行/专用竖屏页/设备时间/状态/镜像页走的都是线上同一条渲染路径。
+//! GIF/相册的 Flash 整帧像素电脑侧读不到，效果图里用合成示意画布并在备注里标明；
+//! 屏幕镜像/相机也放合成示意画布（不截取用户真实桌面、不打开摄像头）。
 //!
 //! 假设备只是代入了一组示例数据（备忘/待办内容、通知文本、网络曲线）与
 //! 本机真实传感器读数；网络类页面默认跳过（加 `--network` 才尝试联网取数）。
@@ -28,6 +30,10 @@ struct Entry {
 fn sample_config() -> Config {
     let mut c = Config::default();
     c.language = "中文".to_string();
+    // 示例配置用偏白文字色，比出厂默认的洋红在效果图里更清晰（仅影响演示）。
+    c.text_color_r = 235;
+    c.text_color_g = 240;
+    c.text_color_b = 248;
     c.portrait_layout = 1;
     c.portrait_flip = 0;
     c.lcd_change = 0;
@@ -118,7 +124,19 @@ fn fake_device(page_id: i32, cfg: &Config) -> Arc<Device> {
         // 0 = 不走首帧清屏（伪造设备不能发 lcd_add 命令），各页直接出首张图。
         rt.state_change = 0;
         rt.static_fp = None;
+        // Flash 整帧页在 render_current 里会按固件竖向方向码（4/5）检查方向；
+        // 假设备没有串口，直接把「已生效方向」设成目标值免得触发 lcd_state。
+        if pl::firmware_vertical_page(page_id) {
+            rt.lcd_change_now = pl::firmware_vertical_direction(false);
+        }
         match page_id {
+            config::SCREEN_PAGE_ID => {
+                // 采集线程在竖屏模式下直接给出 80×160 逻辑画布；这里预置同尺寸样例。
+                rt.pending_portrait = Some(super::device_portrait::sample_screen_frame());
+            }
+            config::CAMERA_VIDEO_ID => {
+                rt.pending_portrait = Some(super::device_portrait::sample_camera_frame());
+            }
             config::PING_PAGE_ID => {
                 rt.ping_result = "8.8.8.8  延迟 23.4 ms  TTL 117".to_string();
             }
@@ -168,6 +186,13 @@ fn fake_device(page_id: i32, cfg: &Config) -> Arc<Device> {
 
 /// 渲染一页并取回竖屏逻辑画布。返回 `(画布, 备注)`；失败时画布为 None。
 fn render_one(page_id: i32, cfg: &Config) -> (Option<Canvas>, String) {
+    // Flash 整帧（GIF/相册）像素在设备里，电脑侧无法读取/重排：给合成示意画布。
+    if page_id == config::GIF_PAGE_ID {
+        return (Some(super::device_portrait::sample_gif_frame()), String::new());
+    }
+    if page_id == config::PHOTO_PAGE_ID {
+        return (Some(super::device_portrait::sample_photo_frame()), String::new());
+    }
     let dev = fake_device(page_id, cfg);
     pl::capture_begin();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -227,6 +252,12 @@ pub fn write_real_gallery(dir: &Path, include_network: bool) -> std::io::Result<
     let cfg = sample_config();
 
     let offline: Vec<(&str, i32, &str)> = vec![
+        ("设备时钟·竖屏", config::PCTIME_PAGE_ID, "电脑侧 80×160 竖屏大字时钟（显示本机当前时间）"),
+        ("设备状态·竖屏", config::STATE_PAGE_ID, "CPU/内存/磁盘/电池四行进度条（本机真实读数）"),
+        ("屏幕镜像·竖屏", config::SCREEN_PAGE_ID, "采集线程把源位图直接适配成 80×160；此处为合成桌面示例画布（不截取真实桌面）"),
+        ("相机视频·竖屏", config::CAMERA_VIDEO_ID, "采集线程把摄像头帧直接适配成 80×160；此处为合成相机示例画布（不打开摄像头）"),
+        ("动图·竖屏（Flash 示意）", config::GIF_PAGE_ID, "设备 Flash 整帧像素读不到：合成示意画布；真机由固件整幅旋转到竖向铺满"),
+        ("相册·竖屏（Flash 示意）", config::PHOTO_PAGE_ID, "同上：合成示意画布，非设备 Flash 真实图片"),
         ("关于", config::ABOUT_PAGE_ID, "真实 about_lines 文本"),
         ("跑马灯", config::MARQUEE_PAGE_ID, "竖屏专用：完整文字折行，纵向滚动首屏"),
         ("网络延迟", config::PING_PAGE_ID, "示例延迟文本（真实页读取 rt.ping_result）"),
@@ -313,7 +344,7 @@ pub fn write_real_gallery(dir: &Path, include_network: bool) -> std::io::Result<
     html.push_str("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>MSU2 MINI 真实页面竖屏效果</title><style>");
     html.push_str("body{background:#18181c;color:#e8e8ea;font-family:'Microsoft YaHei','HarmonyOS Sans',sans-serif;margin:24px}h1{font-size:20px}small{color:#9aa0a6}.grid{display:flex;flex-wrap:wrap;gap:18px;margin-top:16px}.card{background:#222228;border:1px solid #33343c;border-radius:8px;padding:10px;width:336px}.card img{width:320px;height:640px;image-rendering:pixelated;display:block}.cap{font-size:14px;margin-top:8px}.note{font-size:12px;color:#9aa0a6;margin-top:4px}</style></head><body>");
     html.push_str(&format!(
-        "<h1>MSU2 MINI v{} · 真实页面竖屏效果（共 {} 页）</h1><small>4× 最近邻放大，逻辑像素 80×160。由真实页面渲染入口输出，示例数据仅用于展示布局。生成于 {}</small><div class=\"grid\">",
+        "<h1>MSU2 MINI v{} · 竖屏布局效果（共 {} 页）</h1><small>4× 最近邻放大，逻辑像素 80×160。除 GIF/相册/屏幕镜像/相机的合成示意画布外，均由真实页面渲染入口输出，示例数据仅用于展示布局。生成于 {}</small><div class=\"grid\">",
         config::PROGRAM_VERSION,
         entries.len(),
         crate::util::time_fmt::now_date()
@@ -330,7 +361,7 @@ pub fn write_real_gallery(dir: &Path, include_network: bool) -> std::io::Result<
 
     for (i, e) in entries.iter().enumerate() {
         log::info(&format!(
-            "竖屏真实效果图 {:02} {} 页号={} 墨迹占比={:.3} {}",
+            "竖屏效果图 {:02} {} 页号={} 墨迹占比={:.3} {}",
             i + 1,
             e.name,
             e.page_id,
@@ -339,10 +370,10 @@ pub fn write_real_gallery(dir: &Path, include_network: bool) -> std::io::Result<
         ));
     }
     for (name, page_id, why) in &failed {
-        log::info(&format!("竖屏真实效果图跳过：{} (页号 {}) — {}", name, page_id, why));
+        log::info(&format!("竖屏效果图跳过：{} (页号 {}) — {}", name, page_id, why));
     }
     eprintln!(
-        "真实页面竖屏效果图：成功 {} 页，跳过 {} 页 → {}",
+        "竖屏效果图：成功 {} 页，跳过 {} 页 → {}",
         entries.len(),
         failed.len(),
         dir.display()

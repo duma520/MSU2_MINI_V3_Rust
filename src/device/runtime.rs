@@ -153,6 +153,8 @@ pub struct Runtime {
 
     // ---- 屏幕镜像待发帧（单槽，只保留最新一帧） ----
     pub pending_frame: Option<Vec<u8>>,
+    /// 竖屏镜像/相机的待发整帧（逻辑 80×160 画布，由 `send_portrait` 再编码）。
+    pub pending_portrait: Option<crate::render::Canvas>,
 }
 
 impl Runtime {
@@ -243,6 +245,7 @@ impl Runtime {
             overlay_until: 0.0,
             sfr_data: Vec::new(),
             pending_frame: None,
+            pending_portrait: None,
         }
     }
 }
@@ -567,7 +570,9 @@ impl Device {
     /// 覆盖而不是排队，是为了避免「渲染慢于采集」时越积越多、
     /// 屏幕上放的永远是几秒前的画面。
     pub fn set_pending_frame(&self, frame: Vec<u8>) {
-        self.rt().pending_frame = Some(frame);
+        let mut rt = self.rt();
+        rt.pending_frame = Some(frame);
+        rt.pending_portrait = None;
     }
 
     /// 渲染线程取走待发帧（一次性）。
@@ -576,13 +581,28 @@ impl Device {
     }
 
     pub fn clear_pending_frame(&self) {
-        self.rt().pending_frame = None;
+        let mut rt = self.rt();
+        rt.pending_frame = None;
+        rt.pending_portrait = None;
+    }
+
+    /// 采集线程存放最新一帧竖屏画布（覆盖旧帧，只保留最新）。
+    pub fn set_pending_portrait(&self, canvas: crate::render::Canvas) {
+        let mut rt = self.rt();
+        rt.pending_portrait = Some(canvas);
+        rt.pending_frame = None;
+    }
+
+    /// 渲染线程取走最新竖屏画布（一次性）。
+    pub fn take_pending_portrait(&self) -> Option<crate::render::Canvas> {
+        self.rt().pending_portrait.take()
     }
 
     /// 切页时清空在途帧 + 递增代号，让正在采集的旧帧被丢弃。
     pub fn clear_screenshot_queues(&self) {
         let mut rt = self.rt();
         rt.pending_frame = None;
+        rt.pending_portrait = None;
         rt.screen_frame_generation = rt.screen_frame_generation.wrapping_add(1);
     }
 
